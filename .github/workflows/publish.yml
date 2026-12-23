@@ -16,11 +16,7 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest
       - run: node --check index.js
       - run: npm test
       - run: npm publish --access public --provenance
-        env:
-          # Bootstrap token: create an Automation token on npmjs.com and store it
-          # as the NPM_TOKEN repository secret. Once the package exists you can
-          # switch to trusted publishing (OIDC) and drop this env block.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
