@@ -130,13 +130,13 @@ test('the plugin module loads and exports apply', async () => {
   assert.equal(module.name, 'dsh-manimgx');
 });
 
-test('video fence unwraps a RemoteResult and renders the player', async () => {
+test('video fence renders the player and switches between video and code', async () => {
   const source = await read('client.js');
   const definitions = [];
   const sandbox = {
     window: { __ModuleLoader__: { load: (definition) => definitions.push(definition) } },
-    document: { documentElement: { lang: 'en' } },
-    navigator: { language: 'en' },
+    document: { documentElement: { lang: 'zh-CN' } },
+    navigator: { language: 'zh-CN' },
     AbortController,
     Blob,
     URL: { createObjectURL: () => 'blob:test-video', revokeObjectURL: () => {} },
@@ -173,9 +173,11 @@ test('video fence unwraps a RemoteResult and renders the player', async () => {
     },
   });
   const VideoFence = registered[0].component;
+  const sourceBlock = { type: 'pre', props: {}, children: ['clip.mp4\nA caption'] };
   const props = {
     code: 'clip.mp4\nA caption',
     streaming: false,
+    children: sourceBlock,
     load: async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]) } }),
   };
 
@@ -185,10 +187,38 @@ test('video fence unwraps a RemoteResult and renders the player', async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   hookIndex = 0;
   const tree = VideoFence(props);
+  const tabs = tree.children[0];
+  const videoPane = tree.children[1];
+  const codePane = tree.children[2];
+  const video = videoPane.children[0].children[0];
 
-  assert.equal(tree.type, 'figure');
-  assert.equal(tree.children[0].type, 'video');
-  assert.equal(tree.children[0].props.src, 'blob:test-video');
-  assert.equal(tree.children[1].children[0], 'A caption');
+  assert.equal(tree.type, 'div');
+  assert.equal(tabs.props['aria-label'], '显示方式');
+  assert.deepEqual(tabs.children.map((tab) => tab.children[0]), ['视频', '代码']);
+  assert.equal(tabs.children[0].props['aria-pressed'], true);
+  assert.equal(video.type, 'video');
+  assert.equal(video.props.src, 'blob:test-video');
+  assert.equal(videoPane.children[0].children[1].children[0], 'A caption');
+  assert.equal(videoPane.props.style.display, 'flex');
+  assert.equal(codePane.children[0], sourceBlock);
+  assert.equal(codePane.props.style.display, 'none');
+
+  const fakeVideo = { paused: false, pause() { this.paused = true; } };
+  video.props.ref.current = fakeVideo;
+  tabs.children[1].props.onClick();
+  hookIndex = 0;
+  const codeTree = VideoFence(props);
+  assert.equal(fakeVideo.paused, true);
+  assert.equal(codeTree.children[0].children[1].props['aria-pressed'], true);
+  assert.equal(codeTree.children[1].props.style.display, 'none');
+  assert.equal(codeTree.children[2].props.style.display, 'block');
+  assert.equal(codeTree.children[1].children[0].children[0].props.src, 'blob:test-video');
+
+  codeTree.children[0].children[0].props.onClick();
+  hookIndex = 0;
+  const backTree = VideoFence(props);
+  assert.equal(backTree.children[0].children[0].props['aria-pressed'], true);
+  assert.equal(backTree.children[1].props.style.display, 'flex');
+  assert.equal(backTree.children[2].props.style.display, 'none');
   cleanup();
 });

@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-23
+
+### Added
+
+- Completed `manimgx-video` cards now have **Video** / **Code** buttons. Video is
+  the default; Code shows the original fence source without unmounting the
+  player. Labels follow the chat language (视频 / 代码 in Chinese).
+
 ## [0.2.1] - 2026-12-06
 
 ### Fixed

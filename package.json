@@ -1,6 +1,6 @@
 {
   "name": "dsh-manimgx",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "DeepSeek Harness bundle for ManimGX: a scene-authoring best-practices skill plus inline preview of rendered MP4s in chat.",
   "license": "MIT",
   "author": "abab",

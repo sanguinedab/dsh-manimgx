@@ -9,7 +9,7 @@ ManimGX for DeepSeek Harness: author better scenes with the best-practices skill
 ## What you get
 
 - **`manimgx-best-practices` skill** — ManimGX scene authoring, Typst math, camera, 3D, rendering, and inspection rules.
-- **Inline video preview** — a completed `manimgx-video` fence loads the workspace MP4 and plays it with native controls.
+- **Inline video preview** — a completed `manimgx-video` fence loads the workspace MP4 and plays it with native controls. Switch between **Video** (default) and **Code** to inspect the fence source.
 
 There is no wrapper tool. The agent calls `manimgx` directly through the shell, and the plugin only supplies the best-practices skill and the player.
 
@@ -43,6 +43,7 @@ Euler's formula, rendered with ManimGX
 ````
 
 - The first line is a workspace-relative path to the MP4; the optional second line is the caption.
+- The card defaults to the video; use **Code** to view the original fence and **Video** to switch back.
 - The file must stay inside the workspace and be at most 32 MiB.
 - For larger files or paths outside the workspace, use the `present` tool instead.
 
