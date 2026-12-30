@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { Writable } from 'node:stream';
@@ -66,6 +66,14 @@ test('every packaged skill has a kebab-case name and a description', async () =>
     assert.match(entry.name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
     assert.match(frontmatter[1], /^description:\s*\S/m, `${entry.name}: description is present`);
   }
+});
+
+test('the ManimGX skill uses render flags that the CLI accepts', async () => {
+  const source = await read('skills/manimgx-best-practices/SKILL.md');
+
+  assert.match(source, /-r 854x480 --fps 15/);
+  assert.match(source, /-r 1920x1080 --fps 60/);
+  assert.doesNotMatch(source, /Use `draft`|`high` for the final render/);
 });
 
 test('client bundle registers the manimgx-video fence', async () => {
@@ -285,6 +293,75 @@ function requestGallery(handle, url, headers = {}, method = 'GET') {
   }));
 }
 
+async function loadGalleryForTest(fetchImpl) {
+  const source = await read('client.js');
+  const definitions = [];
+  let fetchCount = 0;
+  const sandbox = {
+    window: { __ModuleLoader__: { load: (definition) => definitions.push(definition) } },
+    document: { documentElement: { lang: 'en' } },
+    navigator: { language: 'en' },
+    AbortController,
+    Blob,
+    URL,
+    Uint8Array,
+    atob,
+    fetch: (...args) => {
+      fetchCount += 1;
+      return fetchImpl(...args);
+    },
+  };
+  vm.runInNewContext(source, sandbox);
+
+  const states = [];
+  const refs = [];
+  const effects = [];
+  let hookIndex = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useEffect: (effect) => effects.push(effect),
+    useRef: (value) => {
+      const index = hookIndex++;
+      refs[index] ??= { current: value };
+      return refs[index];
+    },
+    useState: (value) => {
+      const index = hookIndex++;
+      if (!(index in states)) states[index] = value;
+      return [
+        states[index],
+        (next) => {
+          states[index] = typeof next === 'function' ? next(states[index]) : next;
+        },
+      ];
+    },
+  };
+  const module = definitions[0].factory(() => React);
+  const registered = [];
+  module.apply({
+    slots: {
+      inject: (_name, factory) => factory(),
+      register: (definition, component) => registered.push({ definition, component }),
+    },
+  });
+  const Gallery = registered.find(({ definition }) => definition.name === 'main').component;
+
+  return {
+    render() {
+      hookIndex = 0;
+      return Gallery();
+    },
+    effects,
+    fetchCount: () => fetchCount,
+  };
+}
+
+function textOf(node) {
+  if (typeof node === 'string') return [node];
+  if (node === null || typeof node !== 'object') return [];
+  return (node.children ?? []).flatMap(textOf);
+}
+
 test('gallery lists only workspace videos, resolves safely, and deletes inside .dsh-manimgx', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-manimgx-gallery-'));
   try {
@@ -299,6 +376,7 @@ test('gallery lists only workspace videos, resolves safely, and deletes inside .
     await writeFile(path.join(workspaceA, 'outside.mp4'), Buffer.from('outside'));
     await writeFile(path.join(workspaceB, '.dsh-manimgx', 'clip.mp4'), Buffer.from('second'));
     await symlink(path.join(workspaceA, 'outside.mp4'), path.join(gallery, 'linked.mp4'));
+    await symlink(path.join(scene, 'video.mp4'), path.join(gallery, 'alias.mp4'));
 
     const workspaces = [
       { id: 'a', title: 'Workspace A', path: workspaceA },
@@ -336,10 +414,44 @@ test('gallery lists only workspace videos, resolves safely, and deletes inside .
     assert.equal(resolved?.size, 10);
     await assert.rejects(() => service.remove('a', '.dsh-manimgx/../outside.mp4'), /Video not found/);
     assert.equal(await readFile(path.join(workspaceA, 'outside.mp4'), 'utf8'), 'outside');
+    await assert.rejects(() => service.remove('a', '.dsh-manimgx/alias.mp4'), /Video not found/);
+    assert.equal(await readFile(path.join(scene, 'video.mp4'), 'utf8'), '0123456789');
 
     assert.deepEqual(await service.remove('a', '.dsh-manimgx/intro/video.mp4'), { deleted: true });
     await assert.rejects(() => readFile(path.join(scene, 'video.mp4')), /ENOENT/);
     assert.equal((await service.list()).length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('gallery ignores a .dsh-manimgx root that symlinks outside the workspace', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-manimgx-root-link-'));
+  try {
+    const workspace = path.join(root, 'workspace');
+    const outside = path.join(root, 'outside');
+    await mkdir(workspace, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await writeFile(path.join(outside, 'film.mp4'), 'outside');
+    await symlink(outside, path.join(workspace, '.dsh-manimgx'));
+    const workspaces = [{ id: 'a', title: 'A', path: workspace }];
+    const registry = {
+      list: () => workspaces,
+      get: (id) => workspaces.find((workspace) => workspace.id === id),
+    };
+    const service = (await import(path.join(packageRoot, 'index.js'))).createGallery(() => registry);
+
+    assert.deepEqual(await service.list(), []);
+    assert.equal(await service.resolve('a', '.dsh-manimgx/film.mp4'), undefined);
+    await assert.rejects(() => service.remove('a', '.dsh-manimgx/film.mp4'), /Video not found/);
+    const denied = await requestGallery(
+      service.handleApi,
+      '/dsh-manimgx/gallery?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/film.mp4'),
+      {},
+      'DELETE',
+    );
+    assert.equal(denied.status, 404);
+    assert.equal(await readFile(path.join(outside, 'film.mp4'), 'utf8'), 'outside');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -438,6 +550,16 @@ test('gallery API lists and deletes only safe workspace videos', async () => {
     );
     assert.equal(missing.status, 404);
 
+    await symlink(path.join(gallery, 'clip.mp4'), path.join(gallery, 'alias.mp4'));
+    const alias = await requestGallery(
+      service.handleApi,
+      '/dsh-manimgx/gallery?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/alias.mp4'),
+      {},
+      'DELETE',
+    );
+    assert.equal(alias.status, 404);
+    assert.equal(await readFile(path.join(gallery, 'clip.mp4'), 'utf8'), '0123456789');
+
     const removed = await requestGallery(
       service.handleApi,
       '/dsh-manimgx/gallery?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/clip.mp4'),
@@ -454,6 +576,85 @@ test('gallery API lists and deletes only safe workspace videos', async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('gallery API reports a permission failure instead of a missing file', async (t) => {
+  if (process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() === 0)) {
+    t.skip('directory permissions are not enforced for this platform or user');
+    return;
+  }
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-manimgx-permission-'));
+  const gallery = path.join(root, 'workspace', '.dsh-manimgx');
+  try {
+    await mkdir(gallery, { recursive: true });
+    await writeFile(path.join(gallery, 'clip.mp4'), '0123456789');
+    const workspaces = [{ id: 'a', title: 'A', path: path.join(root, 'workspace') }];
+    const registry = {
+      list: () => workspaces,
+      get: (id) => workspaces.find((workspace) => workspace.id === id),
+    };
+    const service = (await import(path.join(packageRoot, 'index.js'))).createGallery(() => registry);
+    await chmod(gallery, 0o555);
+
+    const response = await requestGallery(
+      service.handleApi,
+      '/dsh-manimgx/gallery?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/clip.mp4'),
+      {},
+      'DELETE',
+    );
+    assert.equal(response.status, 403);
+    assert.deepEqual(JSON.parse(response.body.toString()), { error: 'Permission denied' });
+    assert.equal(await readFile(path.join(gallery, 'clip.mp4'), 'utf8'), '0123456789');
+  } finally {
+    await chmod(gallery, 0o755).catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('gallery finishes loading after StrictMode replays its effects', async () => {
+  const app = await loadGalleryForTest(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ videos: [] }),
+  }));
+
+  app.render();
+  const firstEffects = app.effects.splice(0);
+  const cleanups = firstEffects.map((effect) => effect()).filter((cleanup) => typeof cleanup === 'function');
+  for (const cleanup of cleanups) cleanup();
+  for (const effect of firstEffects) effect();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(app.fetchCount(), 2);
+  assert.match(textOf(app.render()).join(' '), /No videos yet/);
+});
+
+test('gallery formats files below 1 KB as bytes', async () => {
+  const app = await loadGalleryForTest(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      videos: [
+        {
+          workspaceId: 'a',
+          workspaceTitle: 'A',
+          path: '.dsh-manimgx/empty.mp4',
+          title: 'empty',
+          name: 'empty.mp4',
+          size: 0,
+          mtime: new Date(0).toISOString(),
+        },
+      ],
+    }),
+  }));
+
+  app.render();
+  const cleanups = app.effects.splice(0).map((effect) => effect()).filter((cleanup) => typeof cleanup === 'function');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const text = textOf(app.render()).join(' ');
+  assert.match(text, /0 B/);
+  assert.doesNotMatch(text, /1 KB/);
+  for (const cleanup of cleanups) cleanup();
 });
 
 test('gallery range parser handles open, suffix, and invalid ranges', async () => {

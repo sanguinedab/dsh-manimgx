@@ -26,6 +26,13 @@ to [Semantic Versioning](https://semver.org/).
 - Resolve workspace-relative `manimgx-video` paths against the Session's working
   directory and pass the location object expected by the current
   `workspaceFiles.readBytes` Remote, restoring inline video playback.
+- Reject `.dsh-manimgx` roots that resolve outside their workspace, refuse to
+  delete symlinked videos, and report permission or busy-file failures instead
+  of treating them as missing files.
+- Restore gallery loading after a StrictMode effect replay, show sub-kilobyte
+  sizes in bytes, and keep delete-dialog focus stable while deletion is running.
+- Replace stale `draft` / `high` quality advice in the ManimGX skill with explicit
+  `-r` and `--fps` flags that the CLI accepts.
 
 ## [0.2.1] - 2026-12-06
 

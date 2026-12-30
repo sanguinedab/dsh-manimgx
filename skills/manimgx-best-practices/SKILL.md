@@ -37,7 +37,7 @@ Read individual rule files for detailed explanations and code examples:
 
 The agent calls the `manimgx` CLI directly. There is no wrapper tool; installation
 and CLI examples live in the [official documentation](https://manimgx.academa.ai).
-Use `draft` while iterating and `high` for the final render.
+Use `-r 854x480 --fps 15` while iterating and `-r 1920x1080 --fps 60` for the final render.
 
 ### Preview the MP4 inline
 

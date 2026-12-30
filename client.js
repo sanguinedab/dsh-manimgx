@@ -377,6 +377,7 @@ window.__ModuleLoader__.load({
     function formatBytes(bytes) {
       const value = Number(bytes)
       if (!Number.isFinite(value) || value < 0) return ''
+      if (value < 1024) return `${Math.round(value)} B`
       if (value < 1024 * 1024) return `${Math.max(1, Math.round(value / 1024))} KB`
       return `${(value / 1024 / 1024).toFixed(value >= 10 * 1024 * 1024 ? 0 : 1)} MB`
     }
@@ -518,17 +519,20 @@ window.__ModuleLoader__.load({
       const closeRef = React.useRef(null)
 
       React.useEffect(() => {
+        const previous = document.activeElement
+        closeRef.current?.focus?.()
+        return () => {
+          if (previous && typeof previous.focus === 'function') previous.focus()
+        }
+      }, [])
+
+      React.useEffect(() => {
         const onKeyDown = (event) => {
           if (event.key === 'Escape' && !deleting) onCancel()
         }
         window.addEventListener('keydown', onKeyDown)
-        const previous = document.activeElement
-        closeRef.current?.focus?.()
-        return () => {
-          window.removeEventListener('keydown', onKeyDown)
-          if (previous && typeof previous.focus === 'function') previous.focus()
-        }
-      }, [deleting])
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [deleting, onCancel])
 
       return React.createElement(
         'div',
@@ -599,15 +603,15 @@ window.__ModuleLoader__.load({
       const [deleting, setDeleting] = React.useState(false)
       const [actionError, setActionError] = React.useState('')
       const requestId = React.useRef(0)
-      const alive = React.useRef(true)
+      const alive = React.useRef(false)
 
-      React.useEffect(
-        () => () => {
+      React.useEffect(() => {
+        alive.current = true
+        return () => {
           alive.current = false
           requestId.current += 1
-        },
-        [],
-      )
+        }
+      }, [])
 
       async function loadLibrary() {
         const id = ++requestId.current

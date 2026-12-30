@@ -9,7 +9,7 @@
  */
 
 import { createReadStream, readFileSync, readdirSync } from 'node:fs'
-import { readdir, realpath, stat, unlink } from 'node:fs/promises'
+import { lstat, readdir, realpath, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
@@ -90,6 +90,26 @@ function workspaceTitleOf(workspace, directory) {
   return basename(directory, sep) || directory
 }
 
+function isInside(base, target, allowEqual = false) {
+  const rel = relative(base, target)
+  if (isAbsolute(rel)) return false
+  if (rel === '') return allowEqual
+  return rel !== '..' && !rel.startsWith(`..${sep}`)
+}
+
+async function galleryRootsOf(directory) {
+  try {
+    const realWorkspace = await realpath(directory)
+    const root = join(directory, GALLERY_DIR)
+    const realRoot = await realpath(root)
+    if (!isInside(realWorkspace, realRoot)) return undefined
+    if (!(await stat(realRoot)).isDirectory()) return undefined
+    return { root, realRoot }
+  } catch {
+    return undefined
+  }
+}
+
 function cleanGalleryPath(input) {
   if (typeof input !== 'string') return undefined
   if (input === '' || input.includes('\0')) return undefined
@@ -118,13 +138,9 @@ async function listGalleryVideos(getRegistry) {
   for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
     const directory = workspacePathOf(workspace, registry)
     if (directory === undefined) continue
-    const root = join(directory, GALLERY_DIR)
-    try {
-      if (!(await stat(root)).isDirectory()) continue
-      await realpath(root)
-    } catch {
-      continue
-    }
+    const roots = await galleryRootsOf(directory)
+    if (roots === undefined) continue
+    const { root } = roots
     const workspaceId = String(workspace.id)
     const workspaceTitle = workspaceTitleOf(workspace, directory)
 
@@ -195,21 +211,19 @@ async function resolveGalleryVideo(getRegistry, workspaceId, inputPath) {
 
   const directory = workspacePathOf(workspace, registry)
   if (directory === undefined) return undefined
-  const root = join(directory, GALLERY_DIR)
+  const roots = await galleryRootsOf(directory)
+  if (roots === undefined) return undefined
+  const { root, realRoot } = roots
   const candidate = resolve(directory, normalized)
-  const candidateInside = relative(root, candidate)
-  if (candidateInside.startsWith('..') || isAbsolute(candidateInside)) return undefined
+  if (!isInside(root, candidate)) return undefined
 
-  let realRoot
   let realFile
   try {
-    realRoot = await realpath(root)
     realFile = await realpath(candidate)
   } catch {
     return undefined
   }
-  const inside = relative(realRoot, realFile)
-  if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) return undefined
+  if (!isInside(realRoot, realFile)) return undefined
   if (!/\.mp4$/i.test(realFile)) return undefined
 
   let info
@@ -225,15 +239,28 @@ async function resolveGalleryVideo(getRegistry, workspaceId, inputPath) {
     workspaceTitle: workspaceTitleOf(workspace, directory),
     path: normalized,
     fullPath: realFile,
+    deletePath: candidate,
     size: info.size,
     mtime: info.mtime.toISOString(),
   }
 }
 
+function galleryNotFound() {
+  return Object.assign(new Error('Video not found'), { code: 'ENOENT' })
+}
+
 async function removeGalleryVideo(getRegistry, workspaceId, inputPath) {
   const video = await resolveGalleryVideo(getRegistry, workspaceId, inputPath)
-  if (video === undefined) throw new Error('Video not found')
-  await unlink(video.fullPath)
+  if (video === undefined) throw galleryNotFound()
+  let info
+  try {
+    info = await lstat(video.deletePath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') throw galleryNotFound()
+    throw error
+  }
+  if (!info.isFile()) throw galleryNotFound()
+  await unlink(video.deletePath)
   return { deleted: true }
 }
 
@@ -352,9 +379,19 @@ async function handleGalleryApi(req, res, getRegistry) {
       const result = await removeGalleryVideo(getRegistry, workspaceId, path)
       res.writeHead(200, headers)
       res.end(JSON.stringify(result))
-    } catch {
-      res.writeHead(404, headers)
-      res.end(JSON.stringify({ error: 'Video not found' }))
+    } catch (error) {
+      const code = error?.code
+      const status = code === 'ENOENT' ? 404 : code === 'EACCES' || code === 'EPERM' ? 403 : code === 'EBUSY' ? 409 : 500
+      const message =
+        code === 'ENOENT'
+          ? 'Video not found'
+          : code === 'EACCES' || code === 'EPERM'
+            ? 'Permission denied'
+            : code === 'EBUSY'
+              ? 'Video is in use'
+              : 'Unable to delete video'
+      res.writeHead(status, headers)
+      res.end(JSON.stringify({ error: message }))
     }
     return
   }
