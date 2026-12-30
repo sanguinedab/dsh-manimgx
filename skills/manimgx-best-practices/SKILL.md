@@ -91,6 +91,10 @@ folder name:
 - `tags`: optional string array; include topics and synonyms in the user's
   language, not just the English slug.
 - `source`: optional workspace-local `.py` path inside the video directory.
+
+The chat's **Code** tab reads this saved source file, so `scene.py` must be the
+actual ManimGX scene code, not the fence payload. The fence itself still keeps
+only the relative MP4 path and a short caption.
   Omit it to use `scene.py`. Only list files that actually exist.
 
 Write `video.json` for every new render. If it is missing or malformed, the
@@ -105,6 +109,7 @@ tags are what make Chinese and topic-based search reliable.
    and `tags`, and `source: "scene.py"`.
 4. Optionally embed `video.storyboard.png` to show the keyframes.
 5. Add the `manimgx-video` fence with the relative MP4 path and a short caption.
+   Its **Code** tab will show the saved `scene.py`; do not paste Python into the fence.
 6. Mention the scene file and render command so the result is reproducible.
 
 ## Working Examples

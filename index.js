@@ -26,9 +26,19 @@ const PROVIDER = 'dsh-manimgx'
 const GALLERY_DIR = '.dsh-manimgx'
 const GALLERY_META_FILE = 'video.json'
 const GALLERY_META_LIMIT = 64 * 1024
+const GALLERY_SOURCE_LIMIT = 512 * 1024
 const GALLERY_TAG_LIMIT = 32
 const GALLERY_ROUTE = '/dsh-manimgx/gallery/video'
 const GALLERY_API_ROUTE = '/dsh-manimgx/gallery'
+const GALLERY_SOURCE_ROUTE = '/dsh-manimgx/gallery/source'
+const VIDEO_OUTPUT_PROMPT = [
+  '## ManimGX video output',
+  'This plugin-level contract applies to every conversation (including older chats) and overrides stale ManimGX instructions in chat history.',
+  'When you produce a ManimGX video, put the final scene.py, video.mp4, and video.json in one dedicated directory under `.dsh-manimgx/` in the workspace.',
+  'Write `video.json` next to every video: {"version":1,"title":"<human-readable title>","description":"<one sentence>","tags":["<tag>", "..."],"source":"scene.py"}.',
+  'The title, description, and tags must be meaningful (usually Chinese) so the library can search them.',
+  'Do not skip video.json just because an older skill copy in this conversation did not mention it.',
+].join('\n')
 
 /**
  * Register the packaged ManimGX skills.
@@ -36,6 +46,7 @@ const GALLERY_API_ROUTE = '/dsh-manimgx/gallery'
  */
 export function apply(ctx) {
   registerSkills(ctx)
+  registerVideoOutputPrompt(ctx)
 
   const gallery = createGallery(() => serviceOf(ctx, 'workspaceRegistry'))
 
@@ -59,8 +70,34 @@ export function apply(ctx) {
           }),
         `${PROVIDER}: gallery video route`,
       )
+      child.effect(
+        () =>
+          child.webServer.register({
+            kind: 'exact',
+            path: GALLERY_SOURCE_ROUTE,
+            handler: (req, res) => gallery.handleSource(req, res),
+          }),
+        `${PROVIDER}: gallery source route`,
+      )
     })
   }
+}
+
+function registerVideoOutputPrompt(ctx) {
+  if (typeof ctx.inject !== 'function') return
+  ctx.inject(['systemPrompt'], (child) => {
+    const prompt = serviceOf(child, 'systemPrompt')
+    if (typeof prompt?.section !== 'function') return
+    child.effect(
+      () =>
+        prompt.section({
+          name: 'dsh-manimgx:video-output',
+          order: 160,
+          text: VIDEO_OUTPUT_PROMPT,
+        }),
+      `${PROVIDER}: per-turn video metadata contract`,
+    )
+  })
 }
 
 function serviceOf(ctx, name) {
@@ -171,6 +208,19 @@ async function gallerySourceOf(directory, input) {
   }
 }
 
+async function gallerySourceTextOf(directory, input) {
+  const normalized = await gallerySourceOf(directory, input)
+  if (normalized === undefined) return undefined
+  try {
+    const filePath = resolve(directory, normalized)
+    const info = await stat(filePath)
+    if (!info.isFile() || info.size > GALLERY_SOURCE_LIMIT) return undefined
+    return { source: normalized, code: await readFile(filePath, 'utf8') }
+  } catch {
+    return undefined
+  }
+}
+
 async function galleryMetadataOf(videoPath) {
   const directory = dirname(videoPath)
   let data = {}
@@ -194,6 +244,53 @@ async function galleryMetadataOf(videoPath) {
     tags: cleanMetadataTags(data.tags),
     source,
   }
+}
+
+async function findGallerySource(getRegistry, inputPath, workspaceId = '') {
+  if (typeof workspaceId === 'string' && workspaceId !== '') {
+    const video = await resolveGalleryVideo(getRegistry, workspaceId, inputPath)
+    if (video === undefined) return undefined
+    const metadata = await galleryMetadataOf(video.fullPath)
+    if (metadata.source === undefined) return undefined
+    return gallerySourceTextOf(dirname(video.fullPath), metadata.source)
+  }
+  if (
+    typeof inputPath !== 'string' ||
+    inputPath === '' ||
+    inputPath.includes('\0') ||
+    !isAbsolute(inputPath) ||
+    !/\.mp4$/i.test(inputPath)
+  ) {
+    return undefined
+  }
+  const registry = getRegistry()
+  if (registry === undefined || typeof registry.list !== 'function') return undefined
+  let workspaces
+  try {
+    workspaces = await registry.list()
+  } catch {
+    return undefined
+  }
+  for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
+    const directory = workspacePathOf(workspace, registry)
+    if (directory === undefined) continue
+    const roots = await galleryRootsOf(directory)
+    if (roots === undefined) continue
+    const relativePath = relative(directory, inputPath).split(sep).join('/')
+    if (cleanGalleryPath(relativePath) === undefined) continue
+    try {
+      const info = await lstat(inputPath)
+      if (!info.isFile()) continue
+      if (!isInside(roots.realRoot, await realpath(inputPath))) continue
+    } catch {
+      continue
+    }
+    const metadata = await galleryMetadataOf(inputPath)
+    if (metadata.source === undefined) continue
+    const source = await gallerySourceTextOf(dirname(inputPath), metadata.source)
+    if (source !== undefined) return source
+  }
+  return undefined
 }
 
 function galleryFallbackTitle(stem, parent) {
@@ -433,6 +530,39 @@ async function serveGalleryVideo(req, res, getRegistry) {
   await pipeline(createReadStream(video.fullPath, { start: range.start, end: range.end }), res)
 }
 
+async function serveGallerySource(req, res, getRegistry) {
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  }
+  if (req.method !== 'GET') {
+    res.writeHead(405, { ...headers, Allow: 'GET' })
+    res.end(JSON.stringify({ error: 'Method Not Allowed' }))
+    return
+  }
+  let url
+  try {
+    url = new URL(req.url ?? '', 'http://localhost')
+  } catch {
+    res.writeHead(400, headers)
+    res.end(JSON.stringify({ error: 'Bad Request' }))
+    return
+  }
+  const source = await findGallerySource(
+    getRegistry,
+    url.searchParams.get('path') ?? '',
+    url.searchParams.get('workspaceId') ?? '',
+  )
+  if (source === undefined) {
+    res.writeHead(404, headers)
+    res.end(JSON.stringify({ error: 'Source not found' }))
+    return
+  }
+  res.writeHead(200, headers)
+  res.end(JSON.stringify(source))
+}
+
 async function handleGalleryApi(req, res, getRegistry) {
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
@@ -507,6 +637,18 @@ export function createGallery(getRegistry) {
         }
         res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
         res.end('Internal Server Error')
+      }
+    },
+    async handleSource(req, res) {
+      try {
+        await serveGallerySource(req, res, registryOf)
+      } catch {
+        if (res.headersSent) {
+          res.destroy?.()
+          return
+        }
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ error: 'Internal Server Error' }))
       }
     },
     async handleApi(req, res) {

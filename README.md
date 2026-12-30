@@ -9,7 +9,7 @@ ManimGX for DeepSeek Harness: author better scenes with the best-practices skill
 ## What you get
 
 - **`manimgx-best-practices` skill** — ManimGX scene authoring, Typst math, camera, 3D, rendering, and inspection rules.
-- **Inline video preview** — a completed `manimgx-video` fence loads the workspace MP4 and plays it with native controls. Switch between **Video** (default) and **Code** to inspect the fence source.
+- **Inline video preview** — a completed `manimgx-video` fence loads the workspace MP4 and plays it with native controls. Switch between **Video** (default) and **Code** to inspect or copy the saved, syntax-highlighted Python scene source.
 - **ManimGX Library** — a sidebar entry opens a searchable library of MP4s under `.dsh-manimgx` in your workspaces, with in-place playback and confirmed deletion.
 
 There is no wrapper tool. The agent calls `manimgx` directly through the shell, and the plugin only supplies the best-practices skill, the inline player, and the library.
@@ -44,7 +44,7 @@ Euler's formula, rendered with ManimGX
 ````
 
 - The first line is a workspace-relative path to the MP4; the optional second line is the caption.
-- The card defaults to the video; use **Code** to view the original fence and **Video** to switch back.
+- The card defaults to the video; use **Code** to read the syntax-highlighted Python `scene.py` from the video directory and **Video** to switch back.
 - The file must stay inside the workspace and be at most 32 MiB.
 - For larger files or paths outside the workspace, use the `present` tool instead.
 
@@ -53,9 +53,12 @@ Euler's formula, rendered with ManimGX
 Open **ManimGX Library** in the DSH sidebar to browse the MP4 files ManimGX
 rendered under `.dsh-manimgx/` in your workspaces. The library reads the
 `video.json` next to each video and searches title, description, tags, source
-filename, filename, path, and workspace. Click a card to play it inline, or
-delete a file after confirming. The library reads the filesystem on demand; it
-does not keep a database or generate thumbnails.
+filename, filename, path, and workspace. Click a card to play it inline;
+switch the player between **Video** and **Code** to preview or copy the
+syntax-highlighted Python source, or delete a file after confirming. The
+confirmation warns that video renders in existing conversations will fail
+after deletion. The library reads the filesystem on demand; it does not keep a
+database or generate thumbnails.
 
 Deletion permanently removes the MP4 from the workspace. Only `.mp4` files
 inside `.dsh-manimgx/` are listed, played, or removable.
@@ -73,8 +76,11 @@ Keep one finished video per directory, with its source and metadata alongside:
 strings), and `source` (a `.py` path inside the video directory, defaulting to
 `scene.py`). A missing or malformed file is non-fatal: the title falls back to
 the folder name with the timestamp prefix and separators cleaned up. The
-ManimGX skill asks the agent to write real titles, descriptions, and tags for
-every new render so topic and Chinese-language searches work.
+ManimGX skill and a plugin-level per-turn output contract ask the agent to
+write real titles, descriptions, and tags for every new render. Because the
+contract is assembled on every model step, existing conversations receive it
+even when their earlier skill snapshot was older, so topic and Chinese-language
+searches work without starting a new chat.
 
 ## Development
 

@@ -16,17 +16,25 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Completed `manimgx-video` cards now load the saved `scene.py` Python source
+  for the **Code** view instead of showing only the fence path and caption;
+  Python source is syntax-highlighted with DSH's built-in code highlighter and
+  can be copied with one click.
 - **ManimGX Library / ManimGX 作品库**: a sidebar page that scans `.dsh-manimgx`
   in DSH workspaces for MP4s, searches by title, description, tags, filename,
   path, or workspace, streams playback inline with HTTP range requests, and
-  deletes files after confirmation. Only `.mp4` files inside `.dsh-manimgx` are
-  exposed.
+  deletes files after confirmation that warns existing conversation renders
+  will fail. Only `.mp4` files inside `.dsh-manimgx` are exposed.
 - Each video can carry a `video.json` with a human title, description, tags, and
   a linked `.py` source in the same directory. The library searches those
-  fields, displays description/tags and source in the player, and falls back to
-  a cleaned folder name when metadata is absent or malformed.
+  fields, displays description/tags, and opens a **Video** / **Code** player
+  with a copyable, syntax-highlighted source view. It falls back to a cleaned
+  folder name when metadata is absent or malformed.
 - The ManimGX skill now requires saving the final scene source and `video.json`
   inside each video directory.
+- A per-turn system prompt contract now requires `video.json` on every ManimGX
+  render, so existing conversations receive the updated metadata rule without
+  starting a new chat.
 
 ### Fixed
 

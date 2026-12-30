@@ -88,6 +88,38 @@ test('the ManimGX skill saves scene source and searchable video metadata togethe
   assert.match(source, /"source": "scene\.py"/);
 });
 
+test('plugin prompt contract applies video metadata to old and new conversations', async () => {
+  const { apply } = await import(path.join(packageRoot, 'index.js'));
+  const sections = [];
+  const registeredSkills = [];
+  const ctx = {
+    skills: { register: (skill) => registeredSkills.push(skill) },
+    inject(names, factory) {
+      if (!names.includes('systemPrompt')) return;
+      factory({
+        systemPrompt: {
+          section(section) {
+            sections.push(section);
+            return () => {};
+          },
+        },
+        effect(callback) {
+          return callback();
+        },
+      });
+    },
+  };
+
+  apply(ctx);
+
+  assert.ok(registeredSkills.length > 0);
+  assert.equal(sections.length, 1);
+  assert.equal(sections[0].name, 'dsh-manimgx:video-output');
+  assert.match(sections[0].text, /every conversation \(including older chats\)/);
+  assert.match(sections[0].text, /video\.json/);
+  assert.match(sections[0].text, /overrides stale ManimGX instructions/);
+});
+
 test('client bundle registers the manimgx-video fence', async () => {
   const source = await read('client.js');
 
@@ -104,6 +136,7 @@ test('client bundle registers the manimgx-video fence', async () => {
 test('client bundle boots with a minimal module loader and registers the fence', async () => {
   const source = await read('client.js');
   const definitions = [];
+  const fetchCalls = [];
   const sandbox = {
     window: { __ModuleLoader__: { load: (definition) => definitions.push(definition) } },
     document: { documentElement: { lang: 'en' } },
@@ -113,6 +146,14 @@ test('client bundle boots with a minimal module loader and registers the fence',
     URL,
     Uint8Array,
     atob,
+    fetch: (url, options) => {
+      fetchCalls.push([url, options]);
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ source: 'scene.py', code: 'import manimgx as m\n' }),
+      });
+    },
   };
 
   vm.runInNewContext(source, sandbox);
@@ -126,6 +167,9 @@ test('client bundle boots with a minimal module loader and registers the fence',
     useState: (value) => [value, () => {}],
   };
   const module = definitions[0].factory((id) => {
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') {
+      return { useCodeHighlighter: () => () => undefined };
+    }
     assert.equal(id, 'react');
     return React;
   });
@@ -166,10 +210,17 @@ test('client bundle boots with a minimal module loader and registers the fence',
   assert.equal(typeof registered[2].definition.label, 'function');
   assert.equal(registered[2].definition.label(), 'ManimGX Library');
   assert.ok(module.inject.includes('sessions'));
-  await registered[0].definition.inject('session-1').load('.dsh-manimgx/clip/video.mp4', new AbortController().signal);
+  const fenceInject = registered[0].definition.inject('session-1');
+  await fenceInject.load('.dsh-manimgx/clip/video.mp4', new AbortController().signal);
   assert.equal(readCalls.length, 1);
   assert.equal(readCalls[0][0], 'session-1');
   assert.equal(readCalls[0][1].path, '/workspace/demo/.dsh-manimgx/clip/video.mp4');
+  const sourceResult = await fenceInject.loadSource('.dsh-manimgx/clip/video.mp4', new AbortController().signal);
+  assert.equal(sourceResult.code, 'import manimgx as m\n');
+  assert.equal(
+    fetchCalls[0][0],
+    '/dsh-manimgx/gallery/source?path=' + encodeURIComponent('/workspace/demo/.dsh-manimgx/clip/video.mp4'),
+  );
 });
 
 test('the plugin module loads and exports apply', async () => {
@@ -184,15 +235,25 @@ test('the plugin module loads and exports apply', async () => {
 test('video fence renders the player and switches between video and code', async () => {
   const source = await read('client.js');
   const definitions = [];
+  let copiedText = null;
   const sandbox = {
     window: { __ModuleLoader__: { load: (definition) => definitions.push(definition) } },
     document: { documentElement: { lang: 'zh-CN' } },
-    navigator: { language: 'zh-CN' },
+    navigator: {
+      language: 'zh-CN',
+      clipboard: {
+        writeText: async (text) => {
+          copiedText = text;
+        },
+      },
+    },
     AbortController,
     Blob,
     URL: { createObjectURL: () => 'blob:test-video', revokeObjectURL: () => {} },
     Uint8Array,
     atob,
+    setTimeout,
+    clearTimeout,
   };
   vm.runInNewContext(source, sandbox);
 
@@ -214,7 +275,23 @@ test('video fence renders the player and switches between video and code', async
       return [states[index], (next) => { states[index] = next; }];
     },
   };
-  const module = definitions[0].factory(() => React);
+  const sourceCode = 'import manimgx as m\n\nclass Demo(m.Scene):\n    pass\n';
+  const tokenLines = sourceCode.slice(0, -1).split('\n').map((text, index) => [
+    { text, style: { color: index === 0 ? 'var(--shiki-token-keyword)' : 'var(--shiki-foreground)' } },
+  ]);
+  let highlightedLanguage;
+  const module = definitions[0].factory((id) => {
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') {
+      return {
+        useCodeHighlighter: (language) => {
+          highlightedLanguage = language;
+          return () => tokenLines;
+        },
+      };
+    }
+    assert.equal(id, 'react');
+    return React;
+  });
   const registered = [];
   module.apply({
     remote: { workspaceFiles: { readBytes: () => {} } },
@@ -230,6 +307,7 @@ test('video fence renders the player and switches between video and code', async
     streaming: false,
     children: sourceBlock,
     load: async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]) } }),
+    loadSource: async () => ({ source: 'scene.py', code: sourceCode }),
   };
 
   hookIndex = 0;
@@ -251,7 +329,6 @@ test('video fence renders the player and switches between video and code', async
   assert.equal(video.props.src, 'blob:test-video');
   assert.equal(videoPane.children[0].children[1].children[0], 'A caption');
   assert.equal(videoPane.props.style.display, 'flex');
-  assert.equal(codePane.children[0], sourceBlock);
   assert.equal(codePane.props.style.display, 'none');
 
   const fakeVideo = { paused: false, pause() { this.paused = true; } };
@@ -262,8 +339,42 @@ test('video fence renders the player and switches between video and code', async
   assert.equal(fakeVideo.paused, true);
   assert.equal(codeTree.children[0].children[1].props['aria-pressed'], true);
   assert.equal(codeTree.children[1].props.style.display, 'none');
-  assert.equal(codeTree.children[2].props.style.display, 'block');
+  assert.equal(codeTree.children[2].props.style.display, 'flex');
   assert.equal(codeTree.children[1].children[0].children[0].props.src, 'blob:test-video');
+  const codeContent = codeTree.children[2].children[0];
+  assert.ok(Array.isArray(codeContent));
+  assert.equal(codeContent[0].children[0].children[0], 'scene.py');
+  assert.equal(codeContent[1].type.name, 'PythonCode');
+  const highlighted = codeContent[1].type(codeContent[1].props);
+  assert.equal(highlighted.type, 'pre');
+  assert.equal(highlighted.props['aria-label'], '代码: scene.py');
+  assert.equal(highlighted.children[0].type, 'code');
+  const tokens = highlighted.children[0].children;
+  assert.equal(highlightedLanguage, 'python');
+  assert.equal(tokens.map((token) => typeof token === 'string' ? token : token.children[0]).join(''), sourceCode.trimEnd());
+  assert.equal(tokens[0].type, 'span');
+  assert.equal(tokens[0].props.style.color, 'var(--shiki-token-keyword)');
+  assert.equal(tokens[1], '\n');
+
+  const copyElement = codeContent[0].children[1];
+  assert.equal(copyElement.type.name, 'CopyCodeButton');
+  const copyBaseIndex = hookIndex;
+  const copyTree = copyElement.type(copyElement.props);
+  const copyCleanup = effects.pop();
+  assert.equal(copyTree.type, 'button');
+  assert.equal(copyTree.props['aria-label'], '复制');
+  assert.equal(copyTree.children[0].type.name, 'CopyIcon');
+  assert.equal(textOf(copyTree).join(''), '');
+  copyTree.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(copiedText, sourceCode);
+  hookIndex = copyBaseIndex;
+  const copiedTree = copyElement.type(copyElement.props);
+  const copiedCleanup = effects.pop();
+  assert.equal(copiedTree.props['aria-label'], '已复制');
+  assert.equal(copiedTree.children[0].type.name, 'CheckIcon');
+  copiedCleanup();
+  copyCleanup();
 
   codeTree.children[0].children[0].props.onClick();
   hookIndex = 0;
@@ -309,15 +420,29 @@ async function loadGalleryForTest(fetchImpl) {
   const source = await read('client.js');
   const definitions = [];
   let fetchCount = 0;
+  const copiedTexts = [];
   const sandbox = {
-    window: { __ModuleLoader__: { load: (definition) => definitions.push(definition) } },
-    document: { documentElement: { lang: 'en' } },
-    navigator: { language: 'en' },
+    window: {
+      __ModuleLoader__: { load: (definition) => definitions.push(definition) },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    document: { documentElement: { lang: 'en' }, activeElement: null },
+    navigator: {
+      language: 'en',
+      clipboard: {
+        writeText: async (text) => {
+          copiedTexts.push(text);
+        },
+      },
+    },
     AbortController,
     Blob,
     URL,
     Uint8Array,
     atob,
+    setTimeout,
+    clearTimeout,
     fetch: (...args) => {
       fetchCount += 1;
       return fetchImpl(...args);
@@ -363,6 +488,13 @@ async function loadGalleryForTest(fetchImpl) {
       hookIndex = 0;
       return Gallery();
     },
+    get hookIndex() {
+      return hookIndex;
+    },
+    set hookIndex(value) {
+      hookIndex = value;
+    },
+    copiedTexts,
     effects,
     fetchCount: () => fetchCount,
   };
@@ -597,6 +729,71 @@ test('gallery route streams full and ranged video and rejects traversal', async 
   }
 });
 
+test('gallery source route reads only validated scene.py from workspace videos', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-manimgx-source-'));
+  try {
+    const workspace = path.join(root, 'workspace');
+    const gallery = path.join(workspace, '.dsh-manimgx');
+    const clip = path.join(gallery, 'clip');
+    await mkdir(clip, { recursive: true });
+    const videoPath = path.join(clip, 'video.mp4');
+    await writeFile(videoPath, 'video');
+    await writeFile(path.join(clip, 'scene.py'), 'import manimgx as m\n');
+    const outside = path.join(root, 'outside.py');
+    await writeFile(outside, 'secret = True\n');
+    const linked = path.join(gallery, 'linked');
+    await mkdir(linked, { recursive: true });
+    await writeFile(path.join(linked, 'video.mp4'), 'video');
+    await symlink(outside, path.join(linked, 'scene.py'));
+
+    const workspaces = [{ id: 'a', title: 'A', path: workspace }];
+    const registry = {
+      list: () => workspaces,
+      get: (id) => workspaces.find((candidate) => candidate.id === id),
+    };
+    const service = (await import(path.join(packageRoot, 'index.js'))).createGallery(() => registry);
+    const sourceUrl = '/dsh-manimgx/gallery/source?path=' + encodeURIComponent(videoPath);
+
+    const response = await requestGallery(service.handleSource, sourceUrl);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['Cache-Control'], 'no-store');
+    assert.equal(response.headers['Content-Type'], 'application/json; charset=utf-8');
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      source: 'scene.py',
+      code: 'import manimgx as m\n',
+    });
+    const relativeResponse = await requestGallery(
+      service.handleSource,
+      '/dsh-manimgx/gallery/source?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/clip/video.mp4'),
+    );
+    assert.equal(relativeResponse.status, 200);
+    assert.deepEqual(JSON.parse(relativeResponse.body.toString()), {
+      source: 'scene.py',
+      code: 'import manimgx as m\n',
+    });
+    for (const wrong of [
+      'workspaceId=b&path=' + encodeURIComponent('.dsh-manimgx/clip/video.mp4'),
+      'workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/linked/video.mp4'),
+    ]) {
+      const denied = await requestGallery(service.handleSource, '/dsh-manimgx/gallery/source?' + wrong);
+      assert.equal(denied.status, 404, wrong);
+    }
+
+    for (const deniedPath of [path.join(linked, 'video.mp4'), outside, path.join(clip, 'scene.py')]) {
+      const denied = await requestGallery(
+        service.handleSource,
+        '/dsh-manimgx/gallery/source?path=' + encodeURIComponent(deniedPath),
+      );
+      assert.equal(denied.status, 404, deniedPath);
+    }
+    const unsupported = await requestGallery(service.handleSource, sourceUrl, {}, 'POST');
+    assert.equal(unsupported.status, 405);
+    assert.equal(unsupported.headers.Allow, 'GET');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('gallery API lists and deletes only safe workspace videos', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-manimgx-api-'));
   try {
@@ -783,6 +980,96 @@ test('gallery searches and shows title, description, tags, and source metadata',
   for (const cleanup of cleanups) cleanup();
 });
 
+test('gallery previews and copies the linked Python source', async () => {
+  const sourceCode = 'import manimgx as m\n\nclass Demo(m.Scene):\n    pass\n';
+  const sourceRequests = [];
+  const app = await loadGalleryForTest(async (url) => {
+    if (url.startsWith('/dsh-manimgx/gallery/source?')) {
+      sourceRequests.push(url);
+      return { ok: true, status: 200, json: async () => ({ source: 'scene.py', code: sourceCode }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        videos: [
+          {
+            workspaceId: 'a',
+            workspaceTitle: 'A',
+            path: '.dsh-manimgx/test/video.mp4',
+            title: 'Test clip',
+            source: 'scene.py',
+            name: 'video.mp4',
+            size: 15000,
+            mtime: new Date(0).toISOString(),
+          },
+        ],
+      }),
+    };
+  });
+
+  app.render();
+  const cleanups = app.effects.splice(0).map((effect) => effect()).filter((cleanup) => typeof cleanup === 'function');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const thumb = findNode(app.render(), (node) => node.props?.className === 'dsh-manimgx-gallery-thumb');
+  assert.ok(thumb);
+  thumb.props.onClick();
+  const player = findNode(
+    app.render(),
+    (node) => typeof node.type === 'function' && node.props?.item?.workspaceId === 'a',
+  );
+  assert.ok(player);
+
+  const modalBase = app.hookIndex;
+  app.hookIndex = modalBase;
+  let modalTree = player.type(player.props);
+  app.effects.splice(0);
+  const codeTab = findNode(
+    modalTree,
+    (node) =>
+      node.type === 'button' &&
+      node.props?.className?.includes('dsh-manimgx-gallery-viewtab') &&
+      textOf(node).join('') === 'Code',
+  );
+  assert.ok(codeTab);
+  codeTab.props.onClick();
+  app.hookIndex = modalBase;
+  modalTree = player.type(player.props);
+  cleanups.push(...app.effects.splice(0).map((effect) => effect()).filter((cleanup) => typeof cleanup === 'function'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  app.hookIndex = modalBase;
+  modalTree = player.type(player.props);
+  app.effects.splice(0);
+  assert.deepEqual(sourceRequests, [
+    '/dsh-manimgx/gallery/source?workspaceId=a&path=.dsh-manimgx%2Ftest%2Fvideo.mp4',
+  ]);
+  const modalText = textOf(modalTree).join(' ');
+  assert.match(modalText, /scene\.py/);
+  const python = findNode(modalTree, (node) => typeof node.type === 'function' && node.type.name === 'PythonCode');
+  assert.ok(python);
+  assert.match(textOf(python.type(python.props)).join(''), /import manimgx as m/);
+
+  const copy = findNode(modalTree, (node) => node.type?.name === 'CopyCodeButton');
+  assert.ok(copy);
+  const copyCleanups = app.effects.splice(0).map((effect) => effect()).filter((cleanup) => typeof cleanup === 'function');
+  let copyTree = copy.type(copy.props);
+  const copyButton = findNode(
+    copyTree,
+    (node) => node.type === 'button' && node.props?.className === 'dsh-manimgx-code-copy',
+  );
+  assert.ok(copyButton);
+  copyButton.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app.hookIndex = modalBase + 5;
+  copyTree = copy.type(copy.props);
+  assert.equal(copyTree.props['aria-label'], 'Copied');
+  assert.equal(copyTree.children[0].type.name, 'CheckIcon');
+  assert.deepEqual(app.copiedTexts, [sourceCode]);
+  for (const cleanup of copyCleanups) cleanup();
+  for (const cleanup of cleanups) cleanup();
+});
+
 test('gallery formats files below 1 KB as bytes', async () => {
   const app = await loadGalleryForTest(async () => ({
     ok: true,
@@ -808,6 +1095,73 @@ test('gallery formats files below 1 KB as bytes', async () => {
   const text = textOf(app.render()).join(' ');
   assert.match(text, /0 B/);
   assert.doesNotMatch(text, /1 KB/);
+  for (const cleanup of cleanups) cleanup();
+});
+
+test('gallery delete confirmation warns about broken conversation renders', async () => {
+  const deletes = [];
+  const app = await loadGalleryForTest(async (url, init = {}) => {
+    if (init.method === 'DELETE') {
+      deletes.push(url);
+      return { ok: true, status: 200, json: async () => ({ deleted: true }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        videos: [
+          {
+            workspaceId: 'a',
+            workspaceTitle: 'A',
+            path: '.dsh-manimgx/test/video.mp4',
+            title: 'Test clip',
+            name: 'video.mp4',
+            size: 15000,
+            mtime: new Date(0).toISOString(),
+          },
+        ],
+      }),
+    };
+  });
+
+  app.render();
+  const cleanups = app.effects.splice(0).map((effect) => effect()).filter((cleanup) => typeof cleanup === 'function');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const deleteButton = findNode(
+    app.render(),
+    (node) => node.type === 'button' && node.props?.className === 'dsh-manimgx-gallery-delete',
+  );
+  assert.ok(deleteButton, 'gallery card has a delete button');
+  deleteButton.props.onClick();
+
+  const modal = findNode(
+    app.render(),
+    (node) => typeof node.type === 'function' && node.type.name === 'ConfirmDeleteModal',
+  );
+  assert.ok(modal, 'confirmation modal exists');
+  const modalTree = modal.type(modal.props);
+  const modalText = textOf(modalTree).join(' ');
+  assert.match(modalText, /Delete this video\?/);
+  assert.match(modalText, /will fail to load/);
+  assert.doesNotMatch(modalText, /Continue/);
+  assert.equal(deletes.length, 0, 'opening the confirmation does not delete');
+
+  const confirmButton = findNode(
+    modalTree,
+    (node) =>
+      node.type === 'button' &&
+      node.props?.className === 'dsh-manimgx-gallery-button is-danger' &&
+      textOf(node).join('') === 'Delete',
+  );
+  assert.ok(confirmButton);
+  confirmButton.props.onClick();
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(deletes.length, 1);
+  const finalText = textOf(app.render()).join(' ');
+  assert.doesNotMatch(finalText, /Delete this video\?/);
+  assert.doesNotMatch(finalText, /Test clip/);
   for (const cleanup of cleanups) cleanup();
 });
 

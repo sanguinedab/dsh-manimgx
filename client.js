@@ -4,12 +4,18 @@ window.__ModuleLoader__.load({
     var module = { exports: {} }
     var exports = module.exports
     const React = require('react')
+    let useCodeHighlighter
+    try {
+      ;({ useCodeHighlighter } = require('@deepseek-ai/dsh-client-ui-primitives'))
+    } catch {}
+    const highlighterFor = typeof useCodeHighlighter === 'function' ? useCodeHighlighter : () => () => undefined
 
     const FENCE = `manimgx-video`
     const MAX_PATH = 4096
     const GALLERY_PANEL_ID = `dsh-manimgx-gallery`
     const GALLERY_API_ROUTE = `/dsh-manimgx/gallery`
     const GALLERY_VIDEO_ROUTE = `/dsh-manimgx/gallery/video`
+    const GALLERY_SOURCE_ROUTE = `/dsh-manimgx/gallery/source`
 
     function isChinese() {
       const lang = (document.documentElement.lang || navigator.language || '').toLowerCase()
@@ -26,6 +32,12 @@ window.__ModuleLoader__.load({
             video: '视频',
             code: '代码',
             view: '显示方式',
+            codeLoading: '正在加载 Python 源码…',
+            codeFailed: '源码加载失败',
+            copyCode: '复制代码',
+            copy: '复制',
+            codeCopied: '已复制',
+            codeCopyFailed: '复制失败',
             gallery: 'ManimGX 作品库',
             gallerySubtitle: '浏览、搜索和管理工作区里由 ManimGX 生成的视频。',
             gallerySearch: '搜索作品',
@@ -45,10 +57,12 @@ window.__ModuleLoader__.load({
             galleryDeleteFailed: '删除失败',
             galleryDeleteTitle: '删除这个视频？',
             galleryDeleteBody: '文件会从工作区中永久移除，无法恢复。',
+            galleryDeleteWarning: '删除后，已有会话中引用这个视频的渲染区域会加载失败。',
             galleryCancel: '取消',
             galleryPlay: '播放',
             galleryClose: '关闭',
             galleryVideoError: '视频无法播放',
+            galleryNoSource: '这个视频没有关联源码。',
             gallerySource: '源码',
             galleryCount: (count) => `${count} 个视频`,
           }
@@ -60,6 +74,12 @@ window.__ModuleLoader__.load({
             video: 'Video',
             code: 'Code',
             view: 'View',
+            codeLoading: 'Loading Python source…',
+            codeFailed: 'Could not load the source',
+            copyCode: 'Copy code',
+            copy: 'Copy',
+            codeCopied: 'Copied',
+            codeCopyFailed: 'Copy failed',
             gallery: 'ManimGX Library',
             gallerySubtitle: 'Browse, search and manage videos rendered by ManimGX in your workspaces.',
             gallerySearch: 'Search videos',
@@ -79,10 +99,12 @@ window.__ModuleLoader__.load({
             galleryDeleteFailed: 'Delete failed',
             galleryDeleteTitle: 'Delete this video?',
             galleryDeleteBody: 'The file will be permanently removed from the workspace. This cannot be undone.',
+            galleryDeleteWarning: 'After deletion, video renders that reference this file in existing conversations will fail to load.',
             galleryCancel: 'Cancel',
             galleryPlay: 'Play',
             galleryClose: 'Close',
             galleryVideoError: 'The video could not be played',
+            galleryNoSource: 'This video has no linked source.',
             gallerySource: 'Source',
             galleryCount: (count) => `${count} video${count === 1 ? '' : 's'}`,
           }
@@ -193,16 +215,121 @@ window.__ModuleLoader__.load({
       flexDirection: 'column',
       gap: '4px',
     }
+    const codeBlockStyle = {
+      margin: '0',
+      padding: '12px 14px',
+      maxHeight: '60vh',
+      overflow: 'auto',
+      border: '1px solid var(--dsw-alias-border-l1)',
+      borderRadius: '10px',
+      background: 'var(--dsw-alias-bg-layer-1)',
+      color: 'var(--dsw-alias-label-primary)',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      fontSize: '12px',
+      lineHeight: '1.6',
+      tabSize: 4,
+      whiteSpace: 'pre',
+    }
+    const copyButtonStyle = {
+      appearance: 'none',
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+      width: '28px',
+      height: '28px',
+      padding: '0',
+      border: '1px solid var(--dsw-alias-border-l1)',
+      borderRadius: '6px',
+      background: 'var(--dsw-alias-bg-base)',
+      color: 'var(--dsw-alias-label-secondary)',
+      cursor: 'pointer',
+    }
 
-    function VideoFence({ code, streaming, children, load }) {
+    function PythonCode({ code, ariaLabel, style }) {
+      const highlight = highlighterFor('python')
+      const lines = highlight(code)
+      let children = code
+      if (lines) {
+        children = []
+        lines.forEach((line, lineIndex) => {
+          if (lineIndex > 0) children.push('\n')
+          line.forEach((span, spanIndex) => {
+            children.push(React.createElement('span', { key: `${lineIndex}-${spanIndex}`, style: span.style }, span.text))
+          })
+        })
+      }
+      return React.createElement(
+        'pre',
+        { style, 'aria-label': ariaLabel },
+        React.createElement('code', null, ...(Array.isArray(children) ? children : [children])),
+      )
+    }
+
+    function CopyCodeButton({ code, t }) {
+      const [status, setStatus] = React.useState('idle')
+      const timerRef = React.useRef(null)
+
+      React.useEffect(() => () => clearTimeout(timerRef.current), [])
+
+      function setStatusForAWhile(next) {
+        setStatus(next)
+        clearTimeout(timerRef.current)
+        timerRef.current = setTimeout(() => setStatus('idle'), 1600)
+      }
+
+      async function copy() {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(code)
+          } else {
+            const area = document.createElement('textarea')
+            area.value = code
+            area.setAttribute('readonly', '')
+            area.style.position = 'fixed'
+            area.style.opacity = '0'
+            document.body?.appendChild?.(area)
+            area.select?.()
+            const ok = typeof document.execCommand === 'function' && document.execCommand('copy')
+            area.remove?.()
+            if (!ok) throw new Error('copy failed')
+          }
+          setStatusForAWhile('copied')
+        } catch {
+          setStatusForAWhile('failed')
+        }
+      }
+
+      const label = status === 'copied' ? t.codeCopied : status === 'failed' ? t.codeCopyFailed : t.copy
+      const Icon = status === 'copied' ? CheckIcon : status === 'failed' ? CloseIcon : CopyIcon
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: 'dsh-manimgx-code-copy',
+          'aria-label': label,
+          title: status === 'idle' ? t.copyCode : label,
+          style: copyButtonStyle,
+          onClick: () => {
+            void copy()
+          },
+        },
+        React.createElement(Icon, { size: 15 }),
+      )
+    }
+
+    function VideoFence({ code, streaming, children, load, loadSource }) {
       const t = labels()
       const parsed = parseFence(code)
       const src = parsed?.src ?? null
       const [state, setState] = React.useState({ kind: 'idle' })
+      const [codeState, setCodeState] = React.useState({ kind: 'idle' })
       const [view, setView] = React.useState('video')
       const videoRef = React.useRef(null)
       const loadRef = React.useRef(load)
+      const loadSourceRef = React.useRef(loadSource)
       loadRef.current = load
+      loadSourceRef.current = loadSource
 
       function showCode() {
         videoRef.current?.pause()
@@ -220,6 +347,7 @@ window.__ModuleLoader__.load({
         let url
         const controller = new AbortController()
         setState({ kind: 'loading' })
+        setCodeState({ kind: 'loading' })
 
         Promise.resolve()
           .then(() => loadRef.current(src, controller.signal))
@@ -234,6 +362,27 @@ window.__ModuleLoader__.load({
           .catch((error) => {
             if (cancelled || error?.name === 'AbortError') return
             setState({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+          })
+
+        Promise.resolve()
+          .then(() => {
+            if (typeof loadSourceRef.current !== 'function') throw new Error('Source loader unavailable')
+            return loadSourceRef.current(src, controller.signal)
+          })
+          .then((result) => {
+            if (cancelled) return
+            if (result === null || typeof result !== 'object' || typeof result.code !== 'string') {
+              throw new Error('Unexpected source payload')
+            }
+            setCodeState({
+              kind: 'ready',
+              code: result.code,
+              source: typeof result.source === 'string' && result.source !== '' ? result.source : 'scene.py',
+            })
+          })
+          .catch((error) => {
+            if (cancelled || error?.name === 'AbortError') return
+            setCodeState({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
           })
 
         return () => {
@@ -272,6 +421,32 @@ window.__ModuleLoader__.load({
         )
       }
 
+      let codeViewer
+      if (codeState.kind === 'ready') {
+        codeViewer = [
+          React.createElement(
+            'div',
+            { key: 'source', style: { ...captionStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } },
+            React.createElement('span', null, codeState.source),
+            React.createElement(CopyCodeButton, { code: codeState.code, t }),
+          ),
+          React.createElement(
+            PythonCode,
+            { key: 'code', style: codeBlockStyle, ariaLabel: `${t.code}: ${codeState.source}`, code: codeState.code },
+          ),
+        ]
+      } else {
+        codeViewer = React.createElement(
+          'div',
+          { style: boxStyle },
+          React.createElement(
+            'div',
+            { style: statusStyle },
+            codeState.kind === 'error' ? `${t.codeFailed}: ${codeState.message}` : t.codeLoading,
+          ),
+        )
+      }
+
       return React.createElement(
         'div',
         { style: frameStyle },
@@ -294,7 +469,11 @@ window.__ModuleLoader__.load({
           { style: { display: view === 'code' ? 'none' : 'flex', flexDirection: 'column', gap: '6px' } },
           viewer,
         ),
-        React.createElement('div', { style: { display: view === 'code' ? 'block' : 'none' } }, children),
+        React.createElement(
+          'div',
+          { style: { display: view === 'code' ? 'flex' : 'none', flexDirection: 'column', gap: '6px' } },
+          codeViewer,
+        ),
       )
     }
 
@@ -346,6 +525,17 @@ window.__ModuleLoader__.load({
 
     function CloseIcon({ size = 18 }) {
       return svgIcon(size, [React.createElement('path', { key: 'x', d: 'm6 6 12 12M18 6 6 18' })])
+    }
+
+    function CopyIcon({ size = 15 }) {
+      return svgIcon(size, [
+        React.createElement('rect', { key: 'back', x: 9, y: 9, width: 11, height: 11, rx: 2 }),
+        React.createElement('path', { key: 'front', d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }),
+      ])
+    }
+
+    function CheckIcon({ size = 15 }) {
+      return svgIcon(size, [React.createElement('path', { key: 'check', d: 'm5 12 4.5 4.5L19 7' })])
     }
 
     function RefreshIcon({ size = 17, className }) {
@@ -413,6 +603,10 @@ window.__ModuleLoader__.load({
       return `${GALLERY_VIDEO_ROUTE}?workspaceId=${encodeURIComponent(item.workspaceId)}&path=${encodeURIComponent(item.path)}`
     }
 
+    function gallerySourceUrl(item) {
+      return `${GALLERY_SOURCE_ROUTE}?workspaceId=${encodeURIComponent(item.workspaceId)}&path=${encodeURIComponent(item.path)}`
+    }
+
     async function galleryRequest(url, options) {
       const response = await fetch(url, {
         cache: `no-store`,
@@ -446,7 +640,45 @@ window.__ModuleLoader__.load({
 
     function PlayerModal({ item, t, chinese, onClose }) {
       const [failed, setFailed] = React.useState(false)
+      const [view, setView] = React.useState('video')
+      const [codeState, setCodeState] = React.useState({ kind: 'idle' })
       const closeRef = React.useRef(null)
+      const videoRef = React.useRef(null)
+
+      function showCode() {
+        videoRef.current?.pause?.()
+        setView('code')
+      }
+
+      React.useEffect(() => {
+        if (view !== 'code') return undefined
+        let cancelled = false
+        if (typeof item.source !== 'string' || item.source === '') {
+          setCodeState({ kind: 'error', message: t.galleryNoSource })
+          return undefined
+        }
+        setCodeState({ kind: 'loading' })
+        Promise.resolve()
+          .then(() => galleryRequest(gallerySourceUrl(item)))
+          .then((result) => {
+            if (cancelled) return
+            if (result === null || typeof result !== 'object' || typeof result.code !== 'string') {
+              throw new Error('Unexpected source payload')
+            }
+            setCodeState({
+              kind: 'ready',
+              code: result.code,
+              source: typeof result.source === 'string' && result.source !== '' ? result.source : item.source,
+            })
+          })
+          .catch((error) => {
+            if (cancelled) return
+            setCodeState({ kind: 'error', message: errorMessage(error) })
+          })
+        return () => {
+          cancelled = true
+        }
+      }, [view, item])
 
       React.useEffect(() => {
         const onKeyDown = (event) => {
@@ -460,6 +692,59 @@ window.__ModuleLoader__.load({
           if (previous && typeof previous.focus === 'function') previous.focus()
         }
       }, [])
+
+      let videoPane = failed
+        ? React.createElement(
+            'div',
+            { className: 'dsh-manimgx-gallery-video-failed', role: 'alert' },
+            React.createElement(FilmIcon, { size: 28 }),
+            React.createElement('span', null, t.galleryVideoError),
+          )
+        : React.createElement('video', {
+            ref: videoRef,
+            className: 'dsh-manimgx-gallery-video',
+            controls: true,
+            autoPlay: true,
+            playsInline: true,
+            preload: 'metadata',
+            src: galleryVideoUrl(item),
+            'aria-label': item.title,
+            onError: () => setFailed(true),
+          })
+      videoPane = React.createElement(
+        'div',
+        { className: 'dsh-manimgx-gallery-pane', style: { display: view === 'video' ? 'block' : 'none' } },
+        videoPane,
+      )
+      let codePane
+      if (codeState.kind === 'ready') {
+        codePane = React.createElement(
+          'div',
+          { className: 'dsh-manimgx-gallery-code-pane' },
+          React.createElement(
+            'div',
+            { className: 'dsh-manimgx-gallery-code-head' },
+            React.createElement('span', null, codeState.source),
+            React.createElement(CopyCodeButton, { code: codeState.code, t }),
+          ),
+          React.createElement(PythonCode, {
+            style: { ...codeBlockStyle, maxHeight: '56vh' },
+            ariaLabel: `${t.code}: ${codeState.source}`,
+            code: codeState.code,
+          }),
+        )
+      } else {
+        codePane = React.createElement(
+          'div',
+          { className: 'dsh-manimgx-gallery-code-state' },
+          codeState.kind === 'error' ? `${t.codeFailed}: ${codeState.message}` : t.codeLoading,
+        )
+      }
+      codePane = React.createElement(
+        'div',
+        { className: 'dsh-manimgx-gallery-pane', style: { display: view === 'code' ? 'block' : 'none' } },
+        codePane,
+      )
 
       return React.createElement(
         'div',
@@ -498,23 +783,32 @@ window.__ModuleLoader__.load({
           React.createElement(
             'div',
             { className: 'dsh-manimgx-gallery-modal-body' },
-            failed
-              ? React.createElement(
-                  'div',
-                  { className: 'dsh-manimgx-gallery-video-failed', role: 'alert' },
-                  React.createElement(FilmIcon, { size: 28 }),
-                  React.createElement('span', null, t.galleryVideoError),
-                )
-              : React.createElement('video', {
-                  className: 'dsh-manimgx-gallery-video',
-                  controls: true,
-                  autoPlay: true,
-                  playsInline: true,
-                  preload: 'metadata',
-                  src: galleryVideoUrl(item),
-                  'aria-label': item.title,
-                  onError: () => setFailed(true),
-                }),
+            React.createElement(
+              'div',
+              { className: 'dsh-manimgx-gallery-viewtabs', role: 'group', 'aria-label': t.view },
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  className: `dsh-manimgx-gallery-viewtab${view === 'video' ? ' is-active' : ''}`,
+                  'aria-pressed': view === 'video',
+                  onClick: () => setView('video'),
+                },
+                t.video,
+              ),
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  className: `dsh-manimgx-gallery-viewtab${view === 'code' ? ' is-active' : ''}`,
+                  'aria-pressed': view === 'code',
+                  onClick: showCode,
+                },
+                t.code,
+              ),
+            ),
+            videoPane,
+            codePane,
             React.createElement(
               'div',
               { className: 'dsh-manimgx-gallery-video-meta' },
@@ -582,7 +876,11 @@ window.__ModuleLoader__.load({
           React.createElement(
             'div',
             { className: 'dsh-manimgx-gallery-modal-head' },
-            React.createElement('h2', { id: `dsh-manimgx-confirm-title`, className: 'dsh-manimgx-gallery-modal-title' }, t.galleryDeleteTitle),
+            React.createElement(
+              'h2',
+              { id: `dsh-manimgx-confirm-title`, className: 'dsh-manimgx-gallery-modal-title' },
+              t.galleryDeleteTitle,
+            ),
             React.createElement(
               'button',
               {
@@ -600,7 +898,16 @@ window.__ModuleLoader__.load({
           React.createElement(
             'div',
             { className: 'dsh-manimgx-gallery-modal-body' },
-            React.createElement('p', { className: 'dsh-manimgx-gallery-confirm-copy' }, t.galleryDeleteBody),
+            React.createElement(
+              'p',
+              { className: 'dsh-manimgx-gallery-confirm-copy' },
+              t.galleryDeleteBody,
+            ),
+            React.createElement(
+              'p',
+              { className: 'dsh-manimgx-gallery-confirm-warning', role: 'note' },
+              t.galleryDeleteWarning,
+            ),
             React.createElement('div', { className: 'dsh-manimgx-gallery-confirm-file' }, item.path),
           ),
           React.createElement(
@@ -608,12 +915,22 @@ window.__ModuleLoader__.load({
             { className: 'dsh-manimgx-gallery-confirm-actions' },
             React.createElement(
               'button',
-              { type: 'button', className: 'dsh-manimgx-gallery-button', disabled: deleting, onClick: onCancel },
+              {
+                type: 'button',
+                className: 'dsh-manimgx-gallery-button',
+                disabled: deleting,
+                onClick: onCancel,
+              },
               t.galleryCancel,
             ),
             React.createElement(
               'button',
-              { type: 'button', className: 'dsh-manimgx-gallery-button is-danger', disabled: deleting, onClick: onConfirm },
+              {
+                type: 'button',
+                className: 'dsh-manimgx-gallery-button is-danger',
+                disabled: deleting,
+                onClick: onConfirm,
+              },
               deleting ? t.galleryDeleting : t.galleryDelete,
             ),
           ),
@@ -978,7 +1295,14 @@ window.__ModuleLoader__.load({
 .dsh-manimgx-gallery-video-path{color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;overflow-wrap:anywhere;opacity:.82}
 .dsh-manimgx-gallery-video-source{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .dsh-manimgx-gallery-video-failed{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:240px;padding:24px;border-radius:10px;background:#05070d;color:rgba(255,255,255,.86);font-size:13px;text-align:center}
+.dsh-manimgx-gallery-viewtabs{display:flex;align-items:center;align-self:flex-start;gap:2px;padding:4px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+.dsh-manimgx-gallery-viewtab{appearance:none;min-height:32px;padding:5px 10px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:400;line-height:18px;cursor:pointer}
+.dsh-manimgx-gallery-viewtab.is-active{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-weight:600}
+.dsh-manimgx-gallery-code-pane{display:flex;flex-direction:column;gap:8px;min-width:0}
+.dsh-manimgx-gallery-code-head{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5}
+.dsh-manimgx-gallery-code-state{display:flex;align-items:center;justify-content:center;min-height:240px;padding:24px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.6;text-align:center}
 .dsh-manimgx-gallery-confirm-copy{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.65}
+.dsh-manimgx-gallery-confirm-warning{margin:0;padding:10px 12px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary,#c9372c) 35%,transparent);border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c9372c) 9%,transparent);color:var(--dsw-alias-state-error-primary,#c9372c);font-size:13px;font-weight:500;line-height:1.65}
 .dsh-manimgx-gallery-confirm-file{padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
 .dsh-manimgx-gallery-confirm-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:0 18px 18px}
 @media (max-width:640px){
@@ -1043,6 +1367,10 @@ window.__ModuleLoader__.load({
             inject: (sessionId) => ({
               load: (path, signal) =>
                 ctx.remote.workspaceFiles.readBytes(sessionId, { path: resolveVideoPath(sessionId, path) }, {}, signal),
+              loadSource: (path, signal) =>
+                galleryRequest(`${GALLERY_SOURCE_ROUTE}?path=${encodeURIComponent(resolveVideoPath(sessionId, path))}`, {
+                  signal,
+                }),
             }),
           },
           VideoFence,
