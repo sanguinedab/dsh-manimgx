@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
             gallery: 'ManimGX 作品库',
             gallerySubtitle: '浏览、搜索和管理工作区里由 ManimGX 生成的视频。',
             gallerySearch: '搜索作品',
-            gallerySearchPlaceholder: '按标题、文件名或工作区搜索…',
+            gallerySearchPlaceholder: '按标题、简介、标签或工作区搜索…',
             galleryRefresh: '刷新',
             galleryRefreshing: '正在刷新…',
             galleryLoading: '正在读取 ManimGX 作品库…',
@@ -49,6 +49,7 @@ window.__ModuleLoader__.load({
             galleryPlay: '播放',
             galleryClose: '关闭',
             galleryVideoError: '视频无法播放',
+            gallerySource: '源码',
             galleryCount: (count) => `${count} 个视频`,
           }
         : {
@@ -62,7 +63,7 @@ window.__ModuleLoader__.load({
             gallery: 'ManimGX Library',
             gallerySubtitle: 'Browse, search and manage videos rendered by ManimGX in your workspaces.',
             gallerySearch: 'Search videos',
-            gallerySearchPlaceholder: 'Search by title, filename or workspace…',
+            gallerySearchPlaceholder: 'Search by title, description, tags or workspace…',
             galleryRefresh: 'Refresh',
             galleryRefreshing: 'Refreshing…',
             galleryLoading: 'Reading your ManimGX library…',
@@ -82,6 +83,7 @@ window.__ModuleLoader__.load({
             galleryPlay: 'Play',
             galleryClose: 'Close',
             galleryVideoError: 'The video could not be played',
+            gallerySource: 'Source',
             galleryCount: (count) => `${count} video${count === 1 ? '' : 's'}`,
           }
     }
@@ -382,6 +384,15 @@ window.__ModuleLoader__.load({
       return `${(value / 1024 / 1024).toFixed(value >= 10 * 1024 * 1024 ? 0 : 1)} MB`
     }
 
+    function gallerySearchText(item) {
+      const tags = Array.isArray(item?.tags) ? item.tags : []
+      return [item?.title, item?.description, ...tags, item?.source, item?.name, item?.path, item?.workspaceTitle]
+        .filter(Boolean)
+        .join(' ')
+        .normalize('NFKC')
+        .toLowerCase()
+    }
+
     function formatGalleryDate(value, chinese) {
       const date = new Date(value)
       if (Number.isNaN(date.getTime())) return ''
@@ -509,7 +520,24 @@ window.__ModuleLoader__.load({
               { className: 'dsh-manimgx-gallery-video-meta' },
               [item.workspaceTitle, formatBytes(item.size), formatGalleryDate(item.mtime, chinese)].filter(Boolean).join(' · '),
             ),
+            item.description
+              ? React.createElement('p', { className: 'dsh-manimgx-gallery-video-desc' }, item.description)
+              : null,
+            Array.isArray(item.tags) && item.tags.length > 0
+              ? React.createElement(
+                  'div',
+                  { className: 'dsh-manimgx-gallery-tags' },
+                  ...item.tags.map((tag) => React.createElement('span', { key: tag, className: 'dsh-manimgx-gallery-tag' }, tag)),
+                )
+              : null,
             React.createElement('div', { className: 'dsh-manimgx-gallery-video-path' }, item.path),
+            item.source
+              ? React.createElement(
+                  'div',
+                  { className: 'dsh-manimgx-gallery-video-source' },
+                  `${t.gallerySource}: ${item.source}`,
+                )
+              : null,
           ),
         ),
       )
@@ -644,6 +672,7 @@ window.__ModuleLoader__.load({
 
       const terms = query
         .trim()
+        .normalize('NFKC')
         .toLowerCase()
         .split(/\s+/)
         .filter(Boolean)
@@ -651,7 +680,7 @@ window.__ModuleLoader__.load({
         terms.length === 0
           ? state.items
           : state.items.filter((item) => {
-              const haystack = `${item.title} ${item.name} ${item.path} ${item.workspaceTitle}`.toLowerCase()
+              const haystack = gallerySearchText(item)
               return terms.every((term) => haystack.includes(term))
             })
 
@@ -727,6 +756,7 @@ window.__ModuleLoader__.load({
           { className: 'dsh-manimgx-gallery-grid' },
           ...filtered.map((item) => {
             const key = `${item.workspaceId}:${item.path}`
+            const tags = Array.isArray(item.tags) ? item.tags : []
             return React.createElement(
               'article',
               { key, className: 'dsh-manimgx-gallery-card' },
@@ -762,6 +792,23 @@ window.__ModuleLoader__.load({
                     React.createElement(TrashIcon),
                   ),
                 ),
+                item.description
+                  ? React.createElement(
+                      'p',
+                      { className: 'dsh-manimgx-gallery-card-desc', title: item.description },
+                      item.description,
+                    )
+                  : null,
+                tags.length > 0
+                  ? React.createElement(
+                      'div',
+                      { className: 'dsh-manimgx-gallery-tags is-card' },
+                      ...tags.slice(0, 3).map((tag) => React.createElement('span', { key: tag, className: 'dsh-manimgx-gallery-tag' }, tag)),
+                      tags.length > 3
+                        ? React.createElement('span', { className: 'dsh-manimgx-gallery-tag is-more' }, `+${tags.length - 3}`)
+                        : null,
+                    )
+                  : null,
                 React.createElement('div', { className: 'dsh-manimgx-gallery-workspace', title: item.workspaceTitle }, item.workspaceTitle),
                 React.createElement(
                   'div',
@@ -899,6 +946,10 @@ window.__ModuleLoader__.load({
 .dsh-manimgx-gallery-card-meta{display:flex;flex-direction:column;gap:6px;min-width:0;padding:14px 14px 15px}
 .dsh-manimgx-gallery-card-title-row{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .dsh-manimgx-gallery-card-title{flex:1;min-width:0;margin:1px 0 0;overflow:hidden;color:var(--dsw-alias-label-primary);font-size:14px;font-weight:600;line-height:1.45;text-overflow:ellipsis;white-space:nowrap}
+.dsh-manimgx-gallery-card-desc{margin:0;overflow:hidden;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5;text-overflow:ellipsis;white-space:nowrap}
+.dsh-manimgx-gallery-tags{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.dsh-manimgx-gallery-tags.is-card{flex-wrap:nowrap;overflow:hidden}
+.dsh-manimgx-gallery-tag{display:inline-flex;flex:none;align-items:center;max-width:100%;overflow:hidden;padding:1px 7px;border-radius:999px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:17px;text-overflow:ellipsis;white-space:nowrap}
 .dsh-manimgx-gallery-delete{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:none;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:color .15s,background .15s}
 .dsh-manimgx-gallery-delete:hover{color:#c9372c;background:rgba(201,55,44,.10)}
 .dsh-manimgx-gallery-workspace{align-self:flex-start;max-width:100%;overflow:hidden;padding:2px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:17px;text-overflow:ellipsis;white-space:nowrap}
@@ -923,7 +974,9 @@ window.__ModuleLoader__.load({
 .dsh-manimgx-gallery-modal-body{display:flex;flex-direction:column;gap:12px;min-height:0;padding:16px 18px 18px;overflow:auto}
 .dsh-manimgx-gallery-video{display:block;width:100%;max-height:68vh;border-radius:10px;background:#000;outline:none}
 .dsh-manimgx-gallery-video-meta{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.dsh-manimgx-gallery-video-desc{margin:0;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
 .dsh-manimgx-gallery-video-path{color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;overflow-wrap:anywhere;opacity:.82}
+.dsh-manimgx-gallery-video-source{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .dsh-manimgx-gallery-video-failed{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:240px;padding:24px;border-radius:10px;background:#05070d;color:rgba(255,255,255,.86);font-size:13px;text-align:center}
 .dsh-manimgx-gallery-confirm-copy{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.65}
 .dsh-manimgx-gallery-confirm-file{padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;overflow-wrap:anywhere}

@@ -76,6 +76,18 @@ test('the ManimGX skill uses render flags that the CLI accepts', async () => {
   assert.doesNotMatch(source, /Use `draft`|`high` for the final render/);
 });
 
+test('the ManimGX skill saves scene source and searchable video metadata together', async () => {
+  const source = await read('skills/manimgx-best-practices/SKILL.md');
+
+  assert.match(source, /Library metadata and source/);
+  assert.match(source, /Keep one finished video per directory/);
+  assert.match(source, /Save the final scene source inside the video directory/);
+  assert.match(source, /video\.json/);
+  assert.match(source, /"title":/);
+  assert.match(source, /"tags":/);
+  assert.match(source, /"source": "scene\.py"/);
+});
+
 test('client bundle registers the manimgx-video fence', async () => {
   const source = await read('client.js');
 
@@ -362,6 +374,16 @@ function textOf(node) {
   return (node.children ?? []).flatMap(textOf);
 }
 
+function findNode(node, predicate) {
+  if (node === null || typeof node !== 'object') return undefined;
+  if (predicate(node)) return node;
+  for (const child of node.children ?? []) {
+    const found = findNode(child, predicate);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 test('gallery lists only workspace videos, resolves safely, and deletes inside .dsh-manimgx', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-manimgx-gallery-'));
   try {
@@ -420,6 +442,72 @@ test('gallery lists only workspace videos, resolves safely, and deletes inside .
     assert.deepEqual(await service.remove('a', '.dsh-manimgx/intro/video.mp4'), { deleted: true });
     await assert.rejects(() => readFile(path.join(scene, 'video.mp4')), /ENOENT/);
     assert.equal((await service.list()).length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('gallery reads searchable metadata and validates the linked source file', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-manimgx-meta-'));
+  try {
+    const workspace = path.join(root, 'workspace');
+    const gallery = path.join(workspace, '.dsh-manimgx');
+    const geometry = path.join(gallery, '20261230-140106-AmgmGeometry');
+    const fallback = path.join(gallery, '20261230-134446-LibraryTest');
+    const badMeta = path.join(gallery, '20261230-120000-BadJson');
+    const escaped = path.join(gallery, 'escape');
+    await mkdir(geometry, { recursive: true });
+    await mkdir(fallback, { recursive: true });
+    await mkdir(badMeta, { recursive: true });
+    await mkdir(escaped, { recursive: true });
+    for (const directory of [geometry, fallback, badMeta, escaped]) {
+      await writeFile(path.join(directory, 'video.mp4'), 'video');
+    }
+    await writeFile(path.join(workspace, 'secret.py'), '# outside the video directory');
+    await writeFile(path.join(geometry, 'scene.py'), 'import manimgx as m');
+    await writeFile(
+      path.join(geometry, 'video.json'),
+      JSON.stringify({
+        version: 1,
+        title: '  均值不等式的几何解释  ',
+        description: '  用圆和垂线段解释均值不等式的几何意义  ',
+        tags: ['均值不等式', ' AM-GM ', '均值不等式', '', 42],
+        source: 'scene.py',
+      }),
+    );
+    await writeFile(path.join(fallback, 'scene.py'), 'import manimgx as m');
+    await writeFile(path.join(badMeta, 'video.json'), '{not json');
+    await symlink(path.join(workspace, 'secret.py'), path.join(escaped, 'alias.py'));
+    await writeFile(path.join(escaped, 'video.json'), JSON.stringify({ title: 'Escape', source: 'alias.py' }));
+
+    const workspaces = [{ id: 'a', title: 'A', path: workspace }];
+    const registry = {
+      list: () => workspaces,
+      get: (id) => workspaces.find((workspaceEntry) => workspaceEntry.id === id),
+    };
+    const service = (await import(path.join(packageRoot, 'index.js'))).createGallery(() => registry);
+    const videos = await service.list();
+    const byPath = Object.fromEntries(videos.map((video) => [video.path, video]));
+
+    const metadata = byPath['.dsh-manimgx/20261230-140106-AmgmGeometry/video.mp4'];
+    assert.equal(metadata?.title, '均值不等式的几何解释');
+    assert.equal(metadata?.description, '用圆和垂线段解释均值不等式的几何意义');
+    assert.deepEqual(metadata?.tags, ['均值不等式', 'AM-GM']);
+    assert.equal(metadata?.source, 'scene.py');
+
+    const fallbackVideo = byPath['.dsh-manimgx/20261230-134446-LibraryTest/video.mp4'];
+    assert.equal(fallbackVideo?.title, 'LibraryTest');
+    assert.equal(fallbackVideo?.description, '');
+    assert.deepEqual(fallbackVideo?.tags, []);
+    assert.equal(fallbackVideo?.source, 'scene.py');
+
+    const broken = byPath['.dsh-manimgx/20261230-120000-BadJson/video.mp4'];
+    assert.equal(broken?.title, 'BadJson');
+    assert.equal(broken?.source, undefined);
+
+    const escape = byPath['.dsh-manimgx/escape/video.mp4'];
+    assert.equal(escape?.title, 'Escape');
+    assert.equal(escape?.source, undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -627,6 +715,72 @@ test('gallery finishes loading after StrictMode replays its effects', async () =
 
   assert.equal(app.fetchCount(), 2);
   assert.match(textOf(app.render()).join(' '), /No videos yet/);
+});
+
+test('gallery searches and shows title, description, tags, and source metadata', async () => {
+  const app = await loadGalleryForTest(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      videos: [
+        {
+          workspaceId: 'a',
+          workspaceTitle: 'Math',
+          path: '.dsh-manimgx/20261230-140106-AmgmGeometry/video.mp4',
+          title: '均值不等式的几何解释',
+          description: '用圆和垂线段解释均值不等式的几何意义',
+          tags: ['AM-GM', '几何解释'],
+          source: 'scene.py',
+          name: 'video.mp4',
+          size: 15000,
+          mtime: new Date(0).toISOString(),
+        },
+        {
+          workspaceId: 'a',
+          workspaceTitle: 'Math',
+          path: '.dsh-manimgx/other/video.mp4',
+          title: 'Other title',
+          description: 'Unrelated topic',
+          tags: ['calculus'],
+          source: 'other.py',
+          name: 'video.mp4',
+          size: 15000,
+          mtime: new Date(0).toISOString(),
+        },
+      ],
+    }),
+  }));
+
+  app.render();
+  const cleanups = app.effects.splice(0).map((effect) => effect()).filter((cleanup) => typeof cleanup === 'function');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const initialTree = app.render();
+  const input = findNode(initialTree, (node) => node.type === 'input' && node.props?.type === 'search');
+  assert.ok(input, 'gallery search input exists');
+  const initialText = textOf(initialTree).join(' ');
+  assert.match(initialText, /均值不等式的几何解释/);
+  assert.match(initialText, /用圆和垂线段解释均值不等式的几何意义/);
+  assert.match(initialText, /AM-GM/);
+
+  for (const query of ['均值不等式', '圆和垂线', 'am-gm', 'ＡＭ－ＧＭ', 'scene.py']) {
+    input.props.onChange({ target: { value: query } });
+    const text = textOf(app.render()).join(' ');
+    assert.match(text, /均值不等式的几何解释/, query);
+    assert.doesNotMatch(text, /Other title/, query);
+  }
+  const thumb = findNode(
+    app.render(),
+    (node) => node.props?.className === 'dsh-manimgx-gallery-thumb',
+  );
+  assert.ok(thumb, 'filtered video card has a play button');
+  thumb.props.onClick();
+  const player = findNode(
+    app.render(),
+    (node) => typeof node.type === 'function' && node.props?.item?.workspaceId === 'a',
+  );
+  assert.ok(player, 'selected video opens the player modal');
+  assert.match(textOf(player.type(player.props)).join(' '), /Source: scene\.py/);
+  for (const cleanup of cleanups) cleanup();
 });
 
 test('gallery formats files below 1 KB as bytes', async () => {

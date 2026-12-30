@@ -17,9 +17,16 @@ to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **ManimGX Library / ManimGX 作品库**: a sidebar page that scans `.dsh-manimgx`
-  in DSH workspaces for MP4s, searches by title, filename, or workspace, streams
-  playback inline with HTTP range requests, and deletes files after
-  confirmation. Only `.mp4` files inside `.dsh-manimgx` are exposed.
+  in DSH workspaces for MP4s, searches by title, description, tags, filename,
+  path, or workspace, streams playback inline with HTTP range requests, and
+  deletes files after confirmation. Only `.mp4` files inside `.dsh-manimgx` are
+  exposed.
+- Each video can carry a `video.json` with a human title, description, tags, and
+  a linked `.py` source in the same directory. The library searches those
+  fields, displays description/tags and source in the player, and falls back to
+  a cleaned folder name when metadata is absent or malformed.
+- The ManimGX skill now requires saving the final scene source and `video.json`
+  inside each video directory.
 
 ### Fixed
 

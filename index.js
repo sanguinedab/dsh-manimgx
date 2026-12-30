@@ -9,7 +9,7 @@
  */
 
 import { createReadStream, readFileSync, readdirSync } from 'node:fs'
-import { lstat, readdir, realpath, stat, unlink } from 'node:fs/promises'
+import { lstat, readFile, readdir, realpath, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
@@ -24,6 +24,9 @@ const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 const SKILLS_DIR = join(PLUGIN_ROOT, 'skills')
 const PROVIDER = 'dsh-manimgx'
 const GALLERY_DIR = '.dsh-manimgx'
+const GALLERY_META_FILE = 'video.json'
+const GALLERY_META_LIMIT = 64 * 1024
+const GALLERY_TAG_LIMIT = 32
 const GALLERY_ROUTE = '/dsh-manimgx/gallery/video'
 const GALLERY_API_ROUTE = '/dsh-manimgx/gallery'
 
@@ -121,6 +124,87 @@ function cleanGalleryPath(input) {
   return segments.join('/')
 }
 
+function cleanMetadataText(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function cleanMetadataTags(value) {
+  if (!Array.isArray(value)) return []
+  const tags = []
+  const seen = new Set()
+  for (const raw of value) {
+    const tag = cleanMetadataText(raw)
+    if (tag === '') continue
+    const key = tag.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    tags.push(tag)
+    if (tags.length >= GALLERY_TAG_LIMIT) break
+  }
+  return tags
+}
+
+function cleanSourcePath(input) {
+  if (typeof input !== 'string') return undefined
+  if (input === '' || input.includes('\0')) return undefined
+  const normalized = input.replace(/\\/g, '/')
+  if (normalized.startsWith('/') || !/\.py$/i.test(normalized)) return undefined
+  const segments = normalized.split('/')
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return undefined
+  return segments.join('/')
+}
+
+async function gallerySourceOf(directory, input) {
+  const normalized = cleanSourcePath(input)
+  if (normalized === undefined) return undefined
+  try {
+    const realDirectory = await realpath(directory)
+    const candidate = resolve(directory, normalized)
+    if (!isInside(directory, candidate)) return undefined
+    const realFile = await realpath(candidate)
+    if (!isInside(realDirectory, realFile)) return undefined
+    if (!/\.py$/i.test(realFile)) return undefined
+    if (!(await stat(realFile)).isFile()) return undefined
+    return normalized
+  } catch {
+    return undefined
+  }
+}
+
+async function galleryMetadataOf(videoPath) {
+  const directory = dirname(videoPath)
+  let data = {}
+  try {
+    const metadataPath = join(directory, GALLERY_META_FILE)
+    const info = await lstat(metadataPath)
+    if (info.isFile() && info.size <= GALLERY_META_LIMIT) {
+      const parsed = JSON.parse(await readFile(metadataPath, 'utf8'))
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
+    }
+  } catch {
+    // Missing or malformed metadata is non-fatal; the folder name is still usable.
+  }
+  const source =
+    data.source === undefined
+      ? await gallerySourceOf(directory, 'scene.py')
+      : await gallerySourceOf(directory, data.source)
+  return {
+    title: cleanMetadataText(data.title),
+    description: cleanMetadataText(data.description),
+    tags: cleanMetadataTags(data.tags),
+    source,
+  }
+}
+
+function galleryFallbackTitle(stem, parent) {
+  if (stem.toLowerCase() !== 'video' || parent === GALLERY_DIR) return stem
+  const cleaned = parent
+    .replace(/^\d{8}[-_]\d{6}[-_]+/, '')
+    .replace(/[-_]+/g, ' ')
+    .trim()
+  return cleaned === '' ? parent : cleaned
+}
+
 async function listGalleryVideos(getRegistry) {
   const registry = getRegistry()
   if (registry === undefined || typeof registry.list !== 'function') return []
@@ -171,12 +255,15 @@ async function listGalleryVideos(getRegistry) {
         seen.add(key)
         const stem = entry.name.replace(/\.mp4$/i, '')
         const parent = basename(dirname(full))
-        const title = stem.toLowerCase() === 'video' && parent !== GALLERY_DIR ? parent : stem
+        const metadata = await galleryMetadataOf(full)
         videos.push({
           workspaceId,
           workspaceTitle,
           path,
-          title,
+          title: metadata.title || galleryFallbackTitle(stem, parent),
+          description: metadata.description,
+          tags: metadata.tags,
+          source: metadata.source,
           name: entry.name,
           size: info.size,
           mtime: info.mtime.toISOString(),

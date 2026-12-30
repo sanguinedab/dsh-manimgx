@@ -51,11 +51,26 @@ Agent 会写出场景、调用 `manimgx`，然后把结果放进回复：
 ## ManimGX 作品库
 
 点击 DSH 侧边栏的 **ManimGX 作品库**，即可浏览工作区 `.dsh-manimgx/` 下由
-ManimGX 生成的 MP4。支持按标题、文件名或工作区搜索，点击卡片直接播放，
+ManimGX 生成的 MP4。作品库会读取视频同目录的 `video.json`，支持按标题、
+简介、标签、源码文件名、文件名、路径或工作区搜索，点击卡片直接播放，
 删除前会要求确认。作品库按需读取文件系统，不维护数据库，也不生成缩略图。
 
 删除会永久移除工作区中的 MP4。只有 `.dsh-manimgx/` 内的 `.mp4` 文件会被
 列出、播放或删除。
+
+每个新视频建议保持一个目录，代码和元数据与视频放在一起：
+
+```text
+.dsh-manimgx/20261230-140106-AmgmGeometry/
+  video.mp4
+  scene.py
+  video.json
+```
+
+`video.json` 可包含 `version`、`title`、`description`、`tags`（字符串数组）
+和 `source`（目录内 `.py` 文件的相对路径，默认 `scene.py`）。缺少或损坏
+`video.json` 时仍可浏览，标题会回退到去掉时间戳并整理过的目录名；新渲染
+由 ManimGX 技能约定写入真实标题、简介和标签，因此中文主题也能搜到。
 
 ## 开发
 

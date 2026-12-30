@@ -58,13 +58,54 @@ Do not use `file://`, `http://`, or `data:` URLs in the fence. If the video is
 larger than 32 MiB, lower the resolution, shorten the scene, or offer it with
 the `present` tool instead.
 
+### Library metadata and source
+
+Keep one finished video per directory under `.dsh-manimgx/`, with its scene
+source and a small metadata file next to it:
+
+```text
+.dsh-manimgx/20261206-120000-Euler/
+  video.mp4
+  scene.py
+  video.json
+```
+
+Save the final scene source inside the video directory — even if you drafted it
+elsewhere. Keep the code in `scene.py` (or another `.py` file), not embedded in
+JSON. The **ManimGX Library / ManimGX 作品库** scans each MP4's directory for
+`video.json` so videos can be found by their real title instead of a timestamped
+folder name:
+
+```json
+{
+  "version": 1,
+  "title": "Euler's formula",
+  "description": "A short visual explanation of Euler's identity.",
+  "tags": ["Euler", "complex numbers", "geometry"],
+  "source": "scene.py"
+}
+```
+
+- `title`: human-readable title; shown on the card and searchable.
+- `description`: optional one-sentence explanation; searchable.
+- `tags`: optional string array; include topics and synonyms in the user's
+  language, not just the English slug.
+- `source`: optional workspace-local `.py` path inside the video directory.
+  Omit it to use `scene.py`. Only list files that actually exist.
+
+Write `video.json` for every new render. If it is missing or malformed, the
+library still works and falls back to the folder name, but a real title and
+tags are what make Chinese and topic-based search reliable.
+
 ### Reply recipe
 
-1. Render with `manimgx render` using an absolute or workspace-relative path.
-2. Keep the `scene.py` and the MP4 together under `.dsh-manimgx/<timestamp>-<Scene>/`.
-3. Optionally embed `video.storyboard.png` to show the keyframes.
-4. Add the `manimgx-video` fence with the relative MP4 path and a short caption.
-5. Mention the scene file and render command so the result is reproducible.
+1. Save the final scene source in `.dsh-manimgx/<timestamp>-<Scene>/scene.py`.
+2. Render `video.mp4` into that same directory with `manimgx render`.
+3. Write `video.json` beside them with a real `title`, optional `description`
+   and `tags`, and `source: "scene.py"`.
+4. Optionally embed `video.storyboard.png` to show the keyframes.
+5. Add the `manimgx-video` fence with the relative MP4 path and a short caption.
+6. Mention the scene file and render command so the result is reproducible.
 
 ## Working Examples
 

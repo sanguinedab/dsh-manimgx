@@ -51,13 +51,30 @@ Euler's formula, rendered with ManimGX
 ## ManimGX Library
 
 Open **ManimGX Library** in the DSH sidebar to browse the MP4 files ManimGX
-rendered under `.dsh-manimgx/` in your workspaces. Search by title, filename,
-or workspace, click a card to play it inline, or delete a file after
-confirming. The library reads the filesystem on demand; it does not keep a
-database or generate thumbnails.
+rendered under `.dsh-manimgx/` in your workspaces. The library reads the
+`video.json` next to each video and searches title, description, tags, source
+filename, filename, path, and workspace. Click a card to play it inline, or
+delete a file after confirming. The library reads the filesystem on demand; it
+does not keep a database or generate thumbnails.
 
 Deletion permanently removes the MP4 from the workspace. Only `.mp4` files
 inside `.dsh-manimgx/` are listed, played, or removable.
+
+Keep one finished video per directory, with its source and metadata alongside:
+
+```text
+.dsh-manimgx/20261230-140106-AmgmGeometry/
+  video.mp4
+  scene.py
+  video.json
+```
+
+`video.json` may contain `version`, `title`, `description`, `tags` (an array of
+strings), and `source` (a `.py` path inside the video directory, defaulting to
+`scene.py`). A missing or malformed file is non-fatal: the title falls back to
+the folder name with the timestamp prefix and separators cleaned up. The
+ManimGX skill asks the agent to write real titles, descriptions, and tags for
+every new render so topic and Chinese-language searches work.
 
 ## Development
 
