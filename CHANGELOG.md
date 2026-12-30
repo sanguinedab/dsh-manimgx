@@ -12,6 +12,21 @@ to [Semantic Versioning](https://semver.org/).
   the default; Code shows the original fence source without unmounting the
   player. Labels follow the chat language (视频 / 代码 in Chinese).
 
+## [Unreleased]
+
+### Added
+
+- **ManimGX Library / ManimGX 作品库**: a sidebar page that scans `.dsh-manimgx`
+  in DSH workspaces for MP4s, searches by title, filename, or workspace, streams
+  playback inline with HTTP range requests, and deletes files after
+  confirmation. Only `.mp4` files inside `.dsh-manimgx` are exposed.
+
+### Fixed
+
+- Resolve workspace-relative `manimgx-video` paths against the Session's working
+  directory and pass the location object expected by the current
+  `workspaceFiles.readBytes` Remote, restoring inline video playback.
+
 ## [0.2.1] - 2026-12-06
 
 ### Fixed

@@ -10,8 +10,9 @@ ManimGX for DeepSeek Harness: author better scenes with the best-practices skill
 
 - **`manimgx-best-practices` skill** — ManimGX scene authoring, Typst math, camera, 3D, rendering, and inspection rules.
 - **Inline video preview** — a completed `manimgx-video` fence loads the workspace MP4 and plays it with native controls. Switch between **Video** (default) and **Code** to inspect the fence source.
+- **ManimGX Library** — a sidebar entry opens a searchable library of MP4s under `.dsh-manimgx` in your workspaces, with in-place playback and confirmed deletion.
 
-There is no wrapper tool. The agent calls `manimgx` directly through the shell, and the plugin only supplies the best-practices skill and the player.
+There is no wrapper tool. The agent calls `manimgx` directly through the shell, and the plugin only supplies the best-practices skill, the inline player, and the library.
 
 ## Requirements
 
@@ -46,6 +47,17 @@ Euler's formula, rendered with ManimGX
 - The card defaults to the video; use **Code** to view the original fence and **Video** to switch back.
 - The file must stay inside the workspace and be at most 32 MiB.
 - For larger files or paths outside the workspace, use the `present` tool instead.
+
+## ManimGX Library
+
+Open **ManimGX Library** in the DSH sidebar to browse the MP4 files ManimGX
+rendered under `.dsh-manimgx/` in your workspaces. Search by title, filename,
+or workspace, click a card to play it inline, or delete a file after
+confirming. The library reads the filesystem on demand; it does not keep a
+database or generate thumbnails.
+
+Deletion permanently removes the MP4 from the workspace. Only `.mp4` files
+inside `.dsh-manimgx/` are listed, played, or removable.
 
 ## Development
 

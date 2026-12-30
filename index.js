@@ -8,8 +8,10 @@
  * @module dsh-manimgx
  */
 
-import { readFileSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { createReadStream, readFileSync, readdirSync } from 'node:fs'
+import { readdir, realpath, stat, unlink } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 
 /** Stable loader identity. */
@@ -21,6 +23,9 @@ export const inject = ['skills']
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 const SKILLS_DIR = join(PLUGIN_ROOT, 'skills')
 const PROVIDER = 'dsh-manimgx'
+const GALLERY_DIR = '.dsh-manimgx'
+const GALLERY_ROUTE = '/dsh-manimgx/gallery/video'
+const GALLERY_API_ROUTE = '/dsh-manimgx/gallery'
 
 /**
  * Register the packaged ManimGX skills.
@@ -28,6 +33,371 @@ const PROVIDER = 'dsh-manimgx'
  */
 export function apply(ctx) {
   registerSkills(ctx)
+
+  const gallery = createGallery(() => serviceOf(ctx, 'workspaceRegistry'))
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], (child) => {
+      child.effect(
+        () =>
+          child.webServer.register({
+            kind: 'exact',
+            path: GALLERY_API_ROUTE,
+            handler: (req, res) => gallery.handleApi(req, res),
+          }),
+        `${PROVIDER}: gallery api route`,
+      )
+      child.effect(
+        () =>
+          child.webServer.register({
+            kind: 'exact',
+            path: GALLERY_ROUTE,
+            handler: (req, res) => gallery.handle(req, res),
+          }),
+        `${PROVIDER}: gallery video route`,
+      )
+    })
+  }
+}
+
+function serviceOf(ctx, name) {
+  try {
+    return ctx.get?.(name) ?? ctx[name]
+  } catch {
+    return undefined
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Gallery                                                            */
+/* ------------------------------------------------------------------ */
+
+function workspacePathOf(workspace, registry) {
+  if (typeof workspace?.path === 'string' && workspace.path.trim() !== '') return workspace.path
+  const environmentId = workspace?.defaultEnvironmentId
+  if (typeof environmentId !== 'string' || environmentId.trim() === '') return undefined
+  try {
+    const path = registry?.environments?.mainDirectory?.(environmentId)
+    return typeof path === 'string' && path.trim() !== '' ? path : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function workspaceTitleOf(workspace, directory) {
+  if (typeof workspace?.title === 'string' && workspace.title.trim() !== '') return workspace.title.trim()
+  if (typeof workspace?.name === 'string' && workspace.name.trim() !== '') return workspace.name.trim()
+  return basename(directory, sep) || directory
+}
+
+function cleanGalleryPath(input) {
+  if (typeof input !== 'string') return undefined
+  if (input === '' || input.includes('\0')) return undefined
+  const normalized = input.replace(/\\/g, '/')
+  if (!normalized.startsWith(`${GALLERY_DIR}/`)) return undefined
+  if (!/\.mp4$/i.test(normalized)) return undefined
+  const segments = normalized.split('/')
+  if (segments.length < 2 || segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return undefined
+  return segments.join('/')
+}
+
+async function listGalleryVideos(getRegistry) {
+  const registry = getRegistry()
+  if (registry === undefined || typeof registry.list !== 'function') return []
+
+  let workspaces
+  try {
+    workspaces = await registry.list()
+  } catch {
+    return []
+  }
+
+  const seen = new Set()
+  const videos = []
+
+  for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
+    const directory = workspacePathOf(workspace, registry)
+    if (directory === undefined) continue
+    const root = join(directory, GALLERY_DIR)
+    try {
+      if (!(await stat(root)).isDirectory()) continue
+      await realpath(root)
+    } catch {
+      continue
+    }
+    const workspaceId = String(workspace.id)
+    const workspaceTitle = workspaceTitleOf(workspace, directory)
+
+    const walk = async (current, depth) => {
+      let entries
+      try {
+        entries = await readdir(current, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        const full = join(current, entry.name)
+        if (entry.isDirectory()) {
+          if (depth < 5) await walk(full, depth + 1)
+          continue
+        }
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.mp4')) continue
+        let info
+        try {
+          info = await stat(full)
+        } catch {
+          continue
+        }
+        const path = relative(directory, full).split(sep).join('/')
+        if (cleanGalleryPath(path) === undefined) continue
+        const key = `${workspaceId}|${path}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        const stem = entry.name.replace(/\.mp4$/i, '')
+        const parent = basename(dirname(full))
+        const title = stem.toLowerCase() === 'video' && parent !== GALLERY_DIR ? parent : stem
+        videos.push({
+          workspaceId,
+          workspaceTitle,
+          path,
+          title,
+          name: entry.name,
+          size: info.size,
+          mtime: info.mtime.toISOString(),
+        })
+      }
+    }
+
+    await walk(root, 0)
+  }
+
+  return videos.sort((left, right) => Date.parse(right.mtime) - Date.parse(left.mtime))
+}
+
+async function resolveGalleryVideo(getRegistry, workspaceId, inputPath) {
+  if (typeof workspaceId !== 'string' || workspaceId === '') return undefined
+  const normalized = cleanGalleryPath(inputPath)
+  if (normalized === undefined) return undefined
+
+  const registry = getRegistry()
+  if (registry === undefined) return undefined
+
+  let workspace
+  try {
+    workspace = typeof registry.get === 'function' ? registry.get(workspaceId) : undefined
+    if (workspace === undefined && typeof registry.list === 'function') {
+      workspace = (await registry.list()).find((candidate) => String(candidate.id) === workspaceId)
+    }
+  } catch {
+    return undefined
+  }
+  if (workspace === undefined) return undefined
+
+  const directory = workspacePathOf(workspace, registry)
+  if (directory === undefined) return undefined
+  const root = join(directory, GALLERY_DIR)
+  const candidate = resolve(directory, normalized)
+  const candidateInside = relative(root, candidate)
+  if (candidateInside.startsWith('..') || isAbsolute(candidateInside)) return undefined
+
+  let realRoot
+  let realFile
+  try {
+    realRoot = await realpath(root)
+    realFile = await realpath(candidate)
+  } catch {
+    return undefined
+  }
+  const inside = relative(realRoot, realFile)
+  if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) return undefined
+  if (!/\.mp4$/i.test(realFile)) return undefined
+
+  let info
+  try {
+    info = await stat(realFile)
+  } catch {
+    return undefined
+  }
+  if (!info.isFile()) return undefined
+
+  return {
+    workspaceId,
+    workspaceTitle: workspaceTitleOf(workspace, directory),
+    path: normalized,
+    fullPath: realFile,
+    size: info.size,
+    mtime: info.mtime.toISOString(),
+  }
+}
+
+async function removeGalleryVideo(getRegistry, workspaceId, inputPath) {
+  const video = await resolveGalleryVideo(getRegistry, workspaceId, inputPath)
+  if (video === undefined) throw new Error('Video not found')
+  await unlink(video.fullPath)
+  return { deleted: true }
+}
+
+export function parseGalleryRange(header, size) {
+  if (typeof header !== 'string' || !header.startsWith('bytes=')) return 'invalid'
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (match === null || size <= 0) return 'invalid'
+  const [, first, last] = match
+  if (first === '' && last === '') return 'invalid'
+  if (first === '') {
+    const suffix = Number(last)
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return 'invalid'
+    return { start: Math.max(0, size - suffix), end: size - 1 }
+  }
+  const start = Number(first)
+  if (!Number.isSafeInteger(start) || start < 0 || start >= size) return 'invalid'
+  let end = last === '' ? size - 1 : Number(last)
+  if (!Number.isSafeInteger(end) || end < start) return 'invalid'
+  if (end >= size) end = size - 1
+  return { start, end }
+}
+
+async function serveGalleryVideo(req, res, getRegistry) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD', 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Method Not Allowed')
+    return
+  }
+
+  let url
+  try {
+    url = new URL(req.url ?? '', 'http://localhost')
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Bad Request')
+    return
+  }
+
+  const video = await resolveGalleryVideo(
+    getRegistry,
+    url.searchParams.get('workspaceId') ?? '',
+    url.searchParams.get('path') ?? '',
+  )
+  if (video === undefined) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Not Found')
+    return
+  }
+
+  const headers = {
+    'Content-Type': 'video/mp4',
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  }
+  const range = req.headers.range === undefined ? null : parseGalleryRange(req.headers.range, video.size)
+  if (range === 'invalid') {
+    res.writeHead(416, { ...headers, 'Content-Range': `bytes */${video.size}` })
+    res.end()
+    return
+  }
+
+  const isHead = req.method === 'HEAD'
+  if (range === null) {
+    res.writeHead(200, { ...headers, 'Content-Length': String(video.size) })
+    if (isHead) {
+      res.end()
+      return
+    }
+    await pipeline(createReadStream(video.fullPath), res)
+    return
+  }
+
+  res.writeHead(206, {
+    ...headers,
+    'Content-Range': `bytes ${range.start}-${range.end}/${video.size}`,
+    'Content-Length': String(range.end - range.start + 1),
+  })
+  if (isHead) {
+    res.end()
+    return
+  }
+  await pipeline(createReadStream(video.fullPath, { start: range.start, end: range.end }), res)
+}
+
+async function handleGalleryApi(req, res, getRegistry) {
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  }
+
+  if (req.method === 'GET') {
+    res.writeHead(200, headers)
+    res.end(JSON.stringify({ videos: await listGalleryVideos(getRegistry) }))
+    return
+  }
+
+  if (req.method === 'DELETE') {
+    let url
+    try {
+      url = new URL(req.url ?? '', 'http://localhost')
+    } catch {
+      res.writeHead(400, headers)
+      res.end(JSON.stringify({ error: 'Bad Request' }))
+      return
+    }
+    const workspaceId = url.searchParams.get('workspaceId') ?? ''
+    const path = url.searchParams.get('path') ?? ''
+    if (cleanGalleryPath(path) === undefined) {
+      res.writeHead(400, headers)
+      res.end(JSON.stringify({ error: 'Invalid video path' }))
+      return
+    }
+    try {
+      const result = await removeGalleryVideo(getRegistry, workspaceId, path)
+      res.writeHead(200, headers)
+      res.end(JSON.stringify(result))
+    } catch {
+      res.writeHead(404, headers)
+      res.end(JSON.stringify({ error: 'Video not found' }))
+    }
+    return
+  }
+
+  res.writeHead(405, { ...headers, Allow: 'GET, DELETE' })
+  res.end(JSON.stringify({ error: 'Method Not Allowed' }))
+}
+
+/**
+ * Build the gallery operations shared by the Remote service and the video route.
+ * `getRegistry` is a function so the service can appear after this plugin loads.
+ */
+export function createGallery(getRegistry) {
+  const registryOf = typeof getRegistry === 'function' ? getRegistry : () => getRegistry
+  return {
+    list: () => listGalleryVideos(registryOf),
+    resolve: (workspaceId, path) => resolveGalleryVideo(registryOf, workspaceId, path),
+    remove: (workspaceId, path) => removeGalleryVideo(registryOf, workspaceId, path),
+    async handle(req, res) {
+      try {
+        await serveGalleryVideo(req, res, registryOf)
+      } catch (error) {
+        if (res.headersSent) {
+          res.destroy?.(error)
+          return
+        }
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Internal Server Error')
+      }
+    },
+    async handleApi(req, res) {
+      try {
+        await handleGalleryApi(req, res, registryOf)
+      } catch {
+        if (res.headersSent) {
+          res.destroy?.()
+          return
+        }
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ error: 'Internal Server Error' }))
+      }
+    },
+  }
 }
 
 /* ------------------------------------------------------------------ */
