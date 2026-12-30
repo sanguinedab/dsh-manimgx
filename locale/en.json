@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "ManimGX videos",
-    "description": "Adds a ManimGX scene-authoring best-practices skill and plays rendered MP4s inline in chat through a manimgx-video fence. The agent calls the local manimgx CLI directly; there is no wrapper tool and nothing leaves the machine.",
+    "description": "Create and render math animations with ManimGX, and play the videos directly in replies.",
     "detail": "docs/DETAIL.md"
   }
 }

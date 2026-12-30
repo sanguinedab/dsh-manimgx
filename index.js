@@ -13,12 +13,22 @@ import { lstat, readFile, readdir, realpath, stat, unlink } from 'node:fs/promis
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
+import Schema from '@deepseek-ai/schemastery'
 
 /** Stable loader identity. */
 export const name = 'dsh-manimgx'
 
 /** The only host service this plugin needs is the skill registry. */
 export const inject = ['skills']
+
+/** Profile configuration; the settings page edits this namespace directly. */
+export const Config = Schema.object({
+  defaultView: Schema.union(['video', 'code']).default('video').description('内联视频卡片的默认显示视图'),
+  autoplay: Schema.boolean().default(false).description('视频加载后静音自动播放'),
+  loop: Schema.boolean().default(false).description('播放结束后循环播放'),
+  showCaption: Schema.boolean().default(true).description('在视频下方显示标题或文件名'),
+  showCode: Schema.boolean().default(true).description('在内联卡片中提供源码页'),
+}).volatile()
 
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 const SKILLS_DIR = join(PLUGIN_ROOT, 'skills')
@@ -31,6 +41,8 @@ const GALLERY_TAG_LIMIT = 32
 const GALLERY_ROUTE = '/dsh-manimgx/gallery/video'
 const GALLERY_API_ROUTE = '/dsh-manimgx/gallery'
 const GALLERY_SOURCE_ROUTE = '/dsh-manimgx/gallery/source'
+const DEMO_VIDEO_ROUTE = '/dsh-manimgx/demo.mp4'
+const DEMO_VIDEO_FILE = join(PLUGIN_ROOT, 'docs', 'demo.mp4')
 const VIDEO_OUTPUT_PROMPT = [
   '## ManimGX video output',
   'This plugin-level contract applies to every conversation (including older chats) and overrides stale ManimGX instructions in chat history.',
@@ -47,6 +59,17 @@ const VIDEO_OUTPUT_PROMPT = [
 export function apply(ctx) {
   registerSkills(ctx)
   registerVideoOutputPrompt(ctx)
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['settings'], (child) => {
+      if (typeof child.settings?.configure === 'function') {
+        child.effect(
+          () => child.settings.configure({ auto: false }, ctx.fiber),
+          `${PROVIDER}: settings presentation`,
+        )
+      }
+    })
+  }
 
   const gallery = createGallery(() => serviceOf(ctx, 'workspaceRegistry'))
 
@@ -79,8 +102,52 @@ export function apply(ctx) {
           }),
         `${PROVIDER}: gallery source route`,
       )
+      child.effect(
+        () =>
+          child.webServer.register({
+            kind: 'exact',
+            path: DEMO_VIDEO_ROUTE,
+            handler: serveDemoVideo,
+          }),
+        `${PROVIDER}: demo video route`,
+      )
     })
   }
+}
+
+let demoVideo
+async function serveDemoVideo(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD', 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Method Not Allowed')
+    return
+  }
+  if (demoVideo === undefined) demoVideo = readFileSync(DEMO_VIDEO_FILE)
+  const size = demoVideo.byteLength
+  const headers = {
+    'Content-Type': 'video/mp4',
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'public, max-age=3600',
+  }
+  const rangeHeader = req.headers?.range
+  const range = typeof rangeHeader === 'string' ? parseGalleryRange(rangeHeader, size) : 'invalid'
+  if (range === 'invalid' && typeof rangeHeader === 'string') {
+    res.writeHead(416, { ...headers, 'Content-Range': `bytes */${size}` })
+    res.end()
+    return
+  }
+  if (range !== 'invalid') {
+    const chunk = demoVideo.subarray(range.start, range.end + 1)
+    res.writeHead(206, {
+      ...headers,
+      'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
+      'Content-Length': chunk.byteLength,
+    })
+    res.end(req.method === 'HEAD' ? undefined : chunk)
+    return
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': size })
+  res.end(req.method === 'HEAD' ? undefined : demoVideo)
 }
 
 function registerVideoOutputPrompt(ctx) {

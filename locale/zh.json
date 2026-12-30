@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "ManimGX 动画",
-    "description": "提供 ManimGX 场景编写最佳实践技能，并通过 manimgx-video 围栏在回复中直接播放渲染好的 MP4。Agent 直接调用本机 manimgx CLI，不再封装工具，所有内容都留在本机。",
+    "description": "用 ManimGX 编写并渲染数学动画，在回复中直接播放视频。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

@@ -16,6 +16,9 @@ window.__ModuleLoader__.load({
     const GALLERY_API_ROUTE = `/dsh-manimgx/gallery`
     const GALLERY_VIDEO_ROUTE = `/dsh-manimgx/gallery/video`
     const GALLERY_SOURCE_ROUTE = `/dsh-manimgx/gallery/source`
+    const DEMO_VIDEO_ROUTE = `/dsh-manimgx/demo.mp4`
+    const SETTINGS_NAMESPACE = `dsh-manimgx`
+    const SETTINGS_PAGE_KEY = `dsh-manimgx`
 
     function isChinese() {
       const lang = (document.documentElement.lang || navigator.language || '').toLowerCase()
@@ -65,6 +68,34 @@ window.__ModuleLoader__.load({
             galleryNoSource: '这个视频没有关联源码。',
             gallerySource: '源码',
             galleryCount: (count) => `${count} 个视频`,
+            settingsTitle: '播放与展示',
+            settingsDesc: '这些设置只影响对话中的内联视频卡片。保存后对当前 DSH profile 生效，已打开的卡片也会立即更新。',
+            settingsDefaultView: '默认显示',
+            settingsViewHint: '视频卡片首次出现时展示视频还是 Python 源码。',
+            settingsAutoplay: '自动播放',
+            settingsAutoplayHint: '加载完成后静音播放，仍可手动暂停。',
+            settingsLoop: '循环播放',
+            settingsLoopHint: '播放到结尾后从头重新播放。',
+            settingsCaption: '显示标题说明',
+            settingsCaptionHint: '在视频下方显示围栏里的标题；未填写时显示文件名。',
+            settingsCode: '提供源码页',
+            settingsCodeHint: '保留「代码」页，可查看并复制 scene.py。关闭后只显示视频。',
+            settingsPreviewTitle: '效果预览',
+            settingsPreviewCaption: '特征值与特征向量',
+            settingsSaved: '已保存的设置',
+            settingsDirty: '有未保存的更改',
+            settingsSaving: '正在保存…',
+            settingsSavedOk: '已保存。对话中的内联视频卡片会立即使用新设置。',
+            settingsSaveFailed: '保存失败，草稿已保留；请检查权限或配置冲突。',
+            settingsDiscard: '放弃更改',
+            settingsDefaults: '恢复默认',
+            settingsSave: '保存',
+            settingsLoading: '正在读取设置…',
+            settingsUnavailable: '当前宿主无法提供设置表单，仍可编辑 profile 配置文件。',
+            settingsReadOnly: '当前连接不能保存 profile 设置。',
+            settingsConflict: '编辑期间宿主配置已发生变化，当前草稿已保留。请先放弃更改加载最新值，再重新编辑。',
+            settingsDirtyStatus: '有未保存的更改。点击保存后生效。',
+            settingsSavedStatus: '已保存的设置',
           }
         : {
             loading: 'Loading video…',
@@ -107,7 +138,421 @@ window.__ModuleLoader__.load({
             galleryNoSource: 'This video has no linked source.',
             gallerySource: 'Source',
             galleryCount: (count) => `${count} video${count === 1 ? '' : 's'}`,
+            settingsTitle: 'Playback & display',
+            settingsDesc: 'These settings only affect inline video cards in conversations. Saving applies to the current DSH profile and updates cards already on screen.',
+            settingsDefaultView: 'Default view',
+            settingsViewHint: 'What a video card shows first: the video or its Python source.',
+            settingsAutoplay: 'Autoplay',
+            settingsAutoplayHint: 'Starts muted after loading; you can still pause it manually.',
+            settingsLoop: 'Loop playback',
+            settingsLoopHint: 'Restarts from the beginning after the end.',
+            settingsCaption: 'Show title caption',
+            settingsCaptionHint: 'Shows the fence title under the video, or the file name when no title is given.',
+            settingsCode: 'Offer source tab',
+            settingsCodeHint: 'Keeps the Code tab so scene.py can be viewed and copied. Turn off to show video only.',
+            settingsPreviewTitle: 'Preview',
+            settingsPreviewCaption: 'Eigenvalues and eigenvectors',
+            settingsSaved: 'Saved settings',
+            settingsDirty: 'Unsaved changes',
+            settingsSaving: 'Saving…',
+            settingsSavedOk: 'Saved. Inline video cards in conversations use the new settings right away.',
+            settingsSaveFailed: 'Save failed; your draft is retained. Check permissions or configuration conflicts.',
+            settingsDiscard: 'Discard changes',
+            settingsDefaults: 'Restore defaults',
+            settingsSave: 'Save',
+            settingsLoading: 'Loading settings…',
+            settingsUnavailable: 'Settings are unavailable on this host. You can still edit the profile configuration file.',
+            settingsReadOnly: 'This connection cannot save profile settings.',
+            settingsConflict: 'The host configuration changed while you were editing. Your draft is retained. Discard changes to load the latest values before editing again.',
+            settingsDirtyStatus: 'You have unsaved changes. Save to apply them.',
+            settingsSavedStatus: 'Saved settings',
           }
+    }
+
+    const SETTINGS_DEFAULTS = Object.freeze({
+      defaultView: 'video',
+      autoplay: false,
+      loop: false,
+      showCaption: true,
+      showCode: true,
+    })
+
+    function normalizeSettings(value) {
+      const source = value !== null && typeof value === 'object' ? value : {}
+      const showCode = source.showCode !== false
+      return {
+        defaultView: showCode && source.defaultView === 'code' ? 'code' : 'video',
+        autoplay: source.autoplay === true,
+        loop: source.loop === true,
+        showCaption: source.showCaption !== false,
+        showCode,
+      }
+    }
+
+    function sameSettings(left, right) {
+      return (
+        left.defaultView === right.defaultView &&
+        left.autoplay === right.autoplay &&
+        left.loop === right.loop &&
+        left.showCaption === right.showCaption &&
+        left.showCode === right.showCode
+      )
+    }
+
+    let liveSettings = SETTINGS_DEFAULTS
+    const liveSettingsListeners = new Set()
+
+    function getLiveSettings() {
+      return liveSettings
+    }
+
+    function setLiveSettings(value) {
+      const next = normalizeSettings(value)
+      if (sameSettings(next, liveSettings)) return
+      liveSettings = next
+      liveSettingsListeners.forEach((listener) => listener())
+    }
+
+    function subscribeLiveSettings(listener) {
+      liveSettingsListeners.add(listener)
+      return () => liveSettingsListeners.delete(listener)
+    }
+
+    function createConfigStore(ctx) {
+      const form = ctx.configForms.get(SETTINGS_NAMESPACE)
+      const described = ctx.configForms.describe()
+      const compute = () => {
+        const view = described.getSnapshot()?.view
+        const namespace = view?.namespaces?.find((entry) => entry.ns === SETTINGS_NAMESPACE)
+        return {
+          status: namespace ? 'ready' : view ? 'unavailable' : 'loading',
+          writable: !!view?.writable,
+          value: namespace?.value,
+          revision: namespace?.revision,
+        }
+      }
+      let current = compute()
+      return {
+        getSnapshot: () => current,
+        subscribe(listener) {
+          return described.subscribe(() => {
+            current = compute()
+            listener()
+          })
+        },
+        async mutate(ops, revision) {
+          const result = await form.mutate(ops, revision)
+          current = compute()
+          return result
+        },
+      }
+    }
+
+    function SettingsSwitch({ checked, onChange, disabled, label }) {
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          role: 'switch',
+          'aria-checked': checked,
+          'aria-label': label,
+          disabled,
+          className: `dsh-manimgx-settings-switch${checked ? ' is-on' : ''}`,
+          onClick: () => onChange(!checked),
+        },
+        React.createElement('span', { className: 'dsh-manimgx-settings-knob' }),
+      )
+    }
+
+    const SETTINGS_SAMPLE_CODE = `import manimgx as m
+
+
+class Eigen(m.Scene):
+    def construct(self):
+        title = m.Text("特征值与特征向量")
+        self.play(m.Write(title))
+        self.wait()
+`
+
+    function SettingsPreview({ settings, t }) {
+      const videoRef = React.useRef(null)
+      const codeView = settings.showCode && settings.defaultView === 'code'
+
+      React.useEffect(() => {
+        const video = videoRef.current
+        if (!video || !settings.autoplay || codeView) return
+        video.muted = true
+        const played = video.play?.()
+        if (played && typeof played.catch === 'function') played.catch(() => {})
+      }, [settings.autoplay, settings.defaultView, settings.showCode, codeView])
+
+      const tabs = settings.showCode
+        ? React.createElement(
+            'div',
+            { className: 'dsh-manimgx-settings-tabs', 'aria-hidden': 'true' },
+            React.createElement('span', { className: codeView ? '' : 'is-active' }, t.video),
+            React.createElement('span', { className: codeView ? 'is-active' : '' }, t.code),
+          )
+        : null
+
+      const body = codeView
+        ? React.createElement('pre', { className: 'dsh-manimgx-settings-code' }, SETTINGS_SAMPLE_CODE)
+        : [
+            React.createElement('video', {
+              key: 'video',
+              ref: videoRef,
+              className: 'dsh-manimgx-settings-video',
+              controls: true,
+              playsInline: true,
+              preload: 'metadata',
+              muted: settings.autoplay,
+              loop: settings.loop,
+              src: DEMO_VIDEO_ROUTE,
+              'aria-label': settings.showCaption ? t.settingsPreviewCaption : t.video,
+            }),
+            settings.showCaption
+              ? React.createElement('div', { key: 'caption', className: 'dsh-manimgx-settings-caption' }, t.settingsPreviewCaption)
+              : null,
+          ]
+
+      return React.createElement('div', { className: 'dsh-manimgx-settings-preview-frame' }, tabs, body)
+    }
+
+    function createSettingsPage(ctx) {
+      const store = createConfigStore(ctx)
+      return function ManimGXSettingsPage() {
+        const snapshot = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+        const t = labels()
+        const el = React.createElement
+        const [draft, setDraft] = React.useState(() => normalizeSettings(snapshot.value))
+        const [dirty, setDirty] = React.useState(false)
+        const [saving, setSaving] = React.useState(false)
+        const [status, setStatus] = React.useState('idle')
+        const [conflict, setConflict] = React.useState(false)
+        const initializedRef = React.useRef(false)
+        const savedRef = React.useRef(normalizeSettings(snapshot.value))
+        const revisionRef = React.useRef(snapshot.revision)
+        const dirtyRef = React.useRef(false)
+        const savingRef = React.useRef(false)
+        dirtyRef.current = dirty
+        savingRef.current = saving
+
+        React.useEffect(() => {
+          if (snapshot.status !== 'ready') return
+          const latest = normalizeSettings(snapshot.value)
+          if (!initializedRef.current) {
+            initializedRef.current = true
+            savedRef.current = latest
+            revisionRef.current = snapshot.revision
+            setDraft(latest)
+            setDirty(false)
+            return
+          }
+          if (savingRef.current) return
+          if (!dirtyRef.current) {
+            savedRef.current = latest
+            revisionRef.current = snapshot.revision
+            setDraft(latest)
+            setConflict(false)
+          } else if (revisionRef.current !== snapshot.revision) {
+            setConflict(true)
+          }
+        }, [snapshot])
+
+        const readOnly = snapshot.status !== 'ready' || !snapshot.writable
+
+        function update(patch) {
+          if (readOnly || saving) return
+          const next = normalizeSettings({ ...draft, ...patch })
+          setDraft(next)
+          setDirty(true)
+          dirtyRef.current = true
+          setStatus('idle')
+        }
+
+        function discard() {
+          if (saving) return
+          const latest = store.getSnapshot()
+          const saved = normalizeSettings(latest.status === 'ready' ? latest.value : savedRef.current)
+          savedRef.current = saved
+          revisionRef.current = latest.revision
+          setDraft(saved)
+          setDirty(false)
+          dirtyRef.current = false
+          setConflict(false)
+          setStatus('idle')
+        }
+
+        function restoreDefaults() {
+          if (readOnly || saving) return
+          setDraft(normalizeSettings(SETTINGS_DEFAULTS))
+          setDirty(true)
+          dirtyRef.current = true
+          setStatus('idle')
+        }
+
+        async function save() {
+          if (readOnly || saving || !dirtyRef.current) return
+          const value = normalizeSettings(draft)
+          savingRef.current = true
+          setSaving(true)
+          setStatus('saving')
+          try {
+            await store.mutate([{ op: 'set', path: [], value }], revisionRef.current)
+            const latest = store.getSnapshot()
+            const applied = normalizeSettings(latest.value)
+            if (latest.status !== 'ready' || !sameSettings(applied, value)) {
+              setStatus('failed')
+              return
+            }
+            savedRef.current = applied
+            revisionRef.current = latest.revision
+            setDraft(applied)
+            setDirty(false)
+            dirtyRef.current = false
+            setConflict(false)
+            setStatus('saved')
+          } catch {
+            setStatus('failed')
+          } finally {
+            savingRef.current = false
+            setSaving(false)
+          }
+        }
+
+        let statusText = t.settingsSaved
+        let statusClass = ''
+        if (snapshot.status === 'loading') statusText = t.settingsLoading
+        else if (snapshot.status === 'unavailable') {
+          statusText = t.settingsUnavailable
+          statusClass = ' is-error'
+        } else if (!snapshot.writable) {
+          statusText = t.settingsReadOnly
+          statusClass = ' is-error'
+        } else if (saving) statusText = t.settingsSaving
+        else if (status === 'failed') {
+          statusText = t.settingsSaveFailed
+          statusClass = ' is-error'
+        } else if (conflict) {
+          statusText = t.settingsConflict
+          statusClass = ' is-error'
+        } else if (dirty) statusText = t.settingsDirtyStatus
+        else if (status === 'saved') {
+          statusText = t.settingsSavedOk
+          statusClass = ' is-ok'
+        }
+
+        const disabled = readOnly || saving
+        const copy = (label, hint) =>
+          el(
+            'div',
+            { className: 'dsh-manimgx-settings-row-copy' },
+            el('span', { className: 'dsh-manimgx-settings-label' }, label),
+            el('span', { className: 'dsh-manimgx-settings-hint' }, hint),
+          )
+        const switchRow = (key, label, hint) =>
+          el(
+            'div',
+            { className: 'dsh-manimgx-settings-row' },
+            copy(label, hint),
+            el(SettingsSwitch, {
+              checked: draft[key],
+              label,
+              disabled,
+              onChange: (checked) => update({ [key]: checked }),
+            }),
+          )
+        const viewButton = (view, label) =>
+          el(
+            'button',
+            {
+              key: view,
+              type: 'button',
+              role: 'radio',
+              'aria-checked': draft.defaultView === view,
+              'aria-label': label,
+              disabled: disabled || (view === 'code' && !draft.showCode),
+              className: `dsh-manimgx-settings-segment${draft.defaultView === view ? ' is-active' : ''}`,
+              onClick: () => update({ defaultView: view }),
+            },
+            label,
+          )
+
+        return el(
+          'div',
+          { className: 'dsh-manimgx-settings' },
+          el(
+            'header',
+            { className: 'dsh-manimgx-settings-head' },
+            el('h3', { className: 'dsh-manimgx-settings-title' }, t.settingsTitle),
+            el('p', { className: 'dsh-manimgx-settings-desc' }, t.settingsDesc),
+          ),
+          el(
+            'section',
+            { className: 'dsh-manimgx-settings-card' },
+            el(
+              'div',
+              { className: 'dsh-manimgx-settings-row' },
+              copy(t.settingsDefaultView, t.settingsViewHint),
+              el(
+                'div',
+                { className: 'dsh-manimgx-settings-segments', role: 'radiogroup', 'aria-label': t.settingsDefaultView },
+                viewButton('video', t.video),
+                viewButton('code', t.code),
+              ),
+            ),
+            switchRow('autoplay', t.settingsAutoplay, t.settingsAutoplayHint),
+            switchRow('loop', t.settingsLoop, t.settingsLoopHint),
+            switchRow('showCaption', t.settingsCaption, t.settingsCaptionHint),
+            switchRow('showCode', t.settingsCode, t.settingsCodeHint),
+          ),
+          el(
+            'section',
+            { className: 'dsh-manimgx-settings-card dsh-manimgx-settings-preview' },
+            el(
+              'div',
+              { className: 'dsh-manimgx-settings-card-head' },
+              el('h4', { className: 'dsh-manimgx-settings-card-title' }, t.settingsPreviewTitle),
+            ),
+            el(SettingsPreview, { settings: draft, t }),
+          ),
+          el(
+            'div',
+            { className: 'dsh-manimgx-settings-footer' },
+            el(
+              'p',
+              { className: `dsh-manimgx-settings-status${statusClass}`, role: 'status', 'aria-live': 'polite' },
+              statusText,
+            ),
+            el(
+              'div',
+              { className: 'dsh-manimgx-settings-actions' },
+              el(
+                'button',
+                { type: 'button', className: 'dsh-manimgx-settings-btn', disabled: disabled, onClick: restoreDefaults },
+                t.settingsDefaults,
+              ),
+              el(
+                'button',
+                { type: 'button', className: 'dsh-manimgx-settings-btn', disabled: disabled || !dirty, onClick: discard },
+                t.settingsDiscard,
+              ),
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dsh-manimgx-settings-btn is-primary',
+                  disabled: disabled || !dirty,
+                  onClick: () => {
+                    void save()
+                  },
+                },
+                t.settingsSave,
+              ),
+            ),
+          ),
+        )
+      }
     }
 
     function parseFence(code) {
@@ -322,10 +767,13 @@ window.__ModuleLoader__.load({
       const t = labels()
       const parsed = parseFence(code)
       const src = parsed?.src ?? null
+      const initialSettings = getLiveSettings()
       const [state, setState] = React.useState({ kind: 'idle' })
       const [codeState, setCodeState] = React.useState({ kind: 'idle' })
-      const [view, setView] = React.useState('video')
+      const [view, setView] = React.useState(initialSettings.defaultView)
+      const [settings, setSettings] = React.useState(initialSettings)
       const videoRef = React.useRef(null)
+      const chosenViewRef = React.useRef(false)
       const loadRef = React.useRef(load)
       const loadSourceRef = React.useRef(loadSource)
       loadRef.current = load
@@ -333,7 +781,13 @@ window.__ModuleLoader__.load({
 
       function showCode() {
         videoRef.current?.pause()
+        chosenViewRef.current = true
         setView('code')
+      }
+
+      function showVideo() {
+        chosenViewRef.current = true
+        setView('video')
       }
 
       React.useEffect(() => {
@@ -392,6 +846,18 @@ window.__ModuleLoader__.load({
         }
       }, [streaming, src])
 
+      React.useEffect(
+        () =>
+          subscribeLiveSettings(() => {
+            const next = getLiveSettings()
+            setSettings(next)
+            if (!chosenViewRef.current || !next.showCode) {
+              setView(next.showCode && next.defaultView === 'code' ? 'code' : 'video')
+            }
+          }),
+        [],
+      )
+
       if (src === null) return streaming ? children : React.createElement('div', { style: boxStyle }, t.missing)
       if (streaming) return children
 
@@ -405,12 +871,15 @@ window.__ModuleLoader__.load({
             controls: true,
             playsInline: true,
             preload: 'metadata',
+            autoPlay: settings.autoplay,
+            muted: settings.autoplay,
+            loop: settings.loop,
             ref: videoRef,
             src: state.url,
             'aria-label': caption,
             style: videoStyle,
           }),
-          React.createElement('figcaption', { style: captionStyle }, caption),
+          settings.showCaption ? React.createElement('figcaption', { style: captionStyle }, caption) : null,
         )
       } else {
         viewer = React.createElement(
@@ -455,14 +924,16 @@ window.__ModuleLoader__.load({
           { style: tabsStyle, role: 'group', 'aria-label': t.view },
           React.createElement(
             'button',
-            { type: 'button', 'aria-pressed': view === 'video', style: tabStyle(view === 'video'), onClick: () => setView('video') },
+            { type: 'button', 'aria-pressed': view === 'video', style: tabStyle(view === 'video'), onClick: showVideo },
             t.video,
           ),
-          React.createElement(
-            'button',
-            { type: 'button', 'aria-pressed': view === 'code', style: tabStyle(view === 'code'), onClick: showCode },
-            t.code,
-          ),
+          settings.showCode
+            ? React.createElement(
+                'button',
+                { type: 'button', 'aria-pressed': view === 'code', style: tabStyle(view === 'code'), onClick: showCode },
+                t.code,
+              )
+            : null,
         ),
         React.createElement(
           'div',
@@ -1321,6 +1792,57 @@ window.__ModuleLoader__.load({
   .dsh-manimgx-gallery-card:hover{transform:none}
   .dsh-manimgx-gallery-spinner,.dsh-manimgx-gallery-iconbtn .is-spinning{animation-duration:2.4s}
 }
+.dsh-manimgx-settings{display:flex;flex-direction:column;gap:18px;max-width:760px;color:var(--dsw-alias-label-primary,inherit);font-family:inherit}
+.dsh-manimgx-settings-head{display:flex;flex-direction:column;gap:6px}
+.dsh-manimgx-settings-title{margin:0;font-size:16px;font-weight:600;line-height:1.4}
+.dsh-manimgx-settings-desc{margin:0;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-secondary,inherit);opacity:.86}
+.dsh-manimgx-settings-card{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.22));border-radius:14px;padding:2px 16px}
+.dsh-manimgx-settings-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:13px 0;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16))}
+.dsh-manimgx-settings-row:last-child{border-bottom:none}
+.dsh-manimgx-settings-row-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
+.dsh-manimgx-settings-label{font-size:14px;font-weight:500;line-height:1.45}
+.dsh-manimgx-settings-hint{font-size:12.5px;line-height:1.55;color:var(--dsw-alias-label-secondary,inherit);opacity:.78}
+.dsh-manimgx-settings-switch{display:inline-flex;align-items:center;flex:none;box-sizing:border-box;width:38px;height:22px;padding:2px;border:0;border-radius:999px;background:rgba(128,128,128,.35);cursor:pointer;transition:background .16s ease}
+.dsh-manimgx-settings-switch.is-on{background:var(--dsw-alias-button-primary-fill,#4c6ef5)}
+.dsh-manimgx-settings-switch:disabled{opacity:.5;cursor:not-allowed}
+.dsh-manimgx-settings-switch:focus-visible{outline:2px solid var(--dsw-alias-button-primary-fill,#4c6ef5);outline-offset:2px}
+.dsh-manimgx-settings-knob{display:block;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .16s ease}
+.dsh-manimgx-settings-switch.is-on .dsh-manimgx-settings-knob{transform:translateX(16px)}
+.dsh-manimgx-settings-segments{display:inline-flex;flex:none;gap:2px;padding:3px;border-radius:9px;background:rgba(128,128,128,.14)}
+.dsh-manimgx-settings-segment{box-sizing:border-box;border:0;padding:5px 14px;border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:13px;line-height:1.4;cursor:pointer;opacity:.72;transition:background .16s ease,opacity .16s ease}
+.dsh-manimgx-settings-segment.is-active{background:rgba(128,128,128,.24);opacity:1;font-weight:500}
+.dsh-manimgx-settings-segment:disabled{opacity:.38;cursor:not-allowed}
+.dsh-manimgx-settings-segment:focus-visible{outline:2px solid var(--dsw-alias-button-primary-fill,#4c6ef5);outline-offset:1px}
+.dsh-manimgx-settings-preview{display:flex;flex-direction:column;gap:12px;padding:16px}
+.dsh-manimgx-settings-card-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.dsh-manimgx-settings-card-title{margin:0;font-size:14px;font-weight:600;line-height:1.4}
+.dsh-manimgx-settings-preview-frame{display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(128,128,128,.22);border-radius:12px;background:#0d1117;color:#e6edf3}
+.dsh-manimgx-settings-tabs{display:flex;gap:4px;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.04)}
+.dsh-manimgx-settings-tabs span{padding:3px 10px;border-radius:6px;font-size:12px;line-height:1.5;color:rgba(255,255,255,.58)}
+.dsh-manimgx-settings-tabs span.is-active{background:rgba(255,255,255,.14);color:#fff}
+.dsh-manimgx-settings-video{display:block;width:100%;max-height:340px;background:#000;object-fit:contain}
+.dsh-manimgx-settings-code{margin:0;padding:16px;overflow-x:auto;background:transparent;color:#e6edf3;font:12px/1.7 var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);tab-size:2}
+.dsh-manimgx-settings-caption{padding:10px 14px;border-top:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.04);font-size:13px;line-height:1.5;color:rgba(255,255,255,.8)}
+.dsh-manimgx-settings-note{margin:0;font-size:12.5px;line-height:1.6;color:var(--dsw-alias-label-secondary,inherit);opacity:.78}
+.dsh-manimgx-settings-draft-hint{margin:0;font-size:12.5px;line-height:1.6;color:var(--dsw-alias-label-secondary,inherit);opacity:.78}
+.dsh-manimgx-settings-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.dsh-manimgx-settings-status{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-secondary,inherit)}
+.dsh-manimgx-settings-status.is-error{color:var(--dsw-alias-state-error-primary,#d33)}
+.dsh-manimgx-settings-status.is-ok{color:#1a7f37}
+.dsh-manimgx-settings-actions{display:flex;flex-wrap:wrap;gap:8px}
+.dsh-manimgx-settings-btn{box-sizing:border-box;height:34px;padding:0 14px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.32));border-radius:9px;background:transparent;color:inherit;font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background .16s ease,filter .16s ease}
+.dsh-manimgx-settings-btn:hover:not(:disabled){background:rgba(128,128,128,.12)}
+.dsh-manimgx-settings-btn:disabled{opacity:.45;cursor:not-allowed}
+.dsh-manimgx-settings-btn:focus-visible{outline:2px solid var(--dsw-alias-button-primary-fill,#4c6ef5);outline-offset:2px}
+.dsh-manimgx-settings-btn.is-primary{border-color:transparent;background:var(--dsw-alias-button-primary-fill,#4c6ef5);color:#fff}
+.dsh-manimgx-settings-btn.is-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-fill,#4c6ef5);filter:brightness(1.08)}
+@media (max-width:560px){
+  .dsh-manimgx-settings-row{gap:12px}
+  .dsh-manimgx-settings-footer{align-items:flex-start;flex-direction:column}
+}
+@media (prefers-reduced-motion:reduce){
+  .dsh-manimgx-settings-switch,.dsh-manimgx-settings-knob,.dsh-manimgx-settings-segment,.dsh-manimgx-settings-btn{transition:none}
+}
 `
 
     function installGalleryStyles() {
@@ -1349,6 +1871,40 @@ window.__ModuleLoader__.load({
       const installStyles = () => installGalleryStyles()
       if (typeof ctx.effect === 'function') ctx.effect(installStyles, `dsh-manimgx: gallery styles`)
       else installStyles()
+
+      if (typeof ctx.inject === 'function' && typeof ctx.effect === 'function') {
+        ctx.inject(['slots', 'configForms'], (child) => {
+          if (
+            typeof child.configForms?.whileServed !== 'function' ||
+            typeof child.configForms?.describe !== 'function'
+          ) {
+            return
+          }
+          child.effect(
+            () =>
+              child.configForms.whileServed([SETTINGS_NAMESPACE], () => {
+                const described = child.configForms.describe()
+                const sync = () => {
+                  const view = described.getSnapshot()?.view
+                  setLiveSettings(view?.namespaces?.find((entry) => entry.ns === SETTINGS_NAMESPACE)?.value)
+                }
+                sync()
+                const stop = described.subscribe(sync)
+                const page = child.slots.inject('plugins.bundle.config', () =>
+                  child.slots.register(
+                    { name: 'plugins.bundle.config', key: SETTINGS_PAGE_KEY },
+                    createSettingsPage(child),
+                  ),
+                )
+                return () => {
+                  stop()
+                  page?.()
+                }
+              }),
+            'dsh-manimgx: settings page',
+          )
+        })
+      }
 
       function resolveVideoPath(sessionId, path) {
         const cwd = ctx.sessions?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd
