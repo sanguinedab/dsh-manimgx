@@ -12,7 +12,7 @@ to [Semantic Versioning](https://semver.org/).
   the default; Code shows the original fence source without unmounting the
   player. Labels follow the chat language (视频 / 代码 in Chinese).
 
-## [Unreleased]
+## [0.4.0-rc.1] - 2026-12-30
 
 ### Added
 

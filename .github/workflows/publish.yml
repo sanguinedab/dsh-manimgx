@@ -19,4 +19,9 @@ jobs:
       - run: npm install -g npm@latest
       - run: node --check index.js
       - run: npm test
-      - run: npm publish --access public --provenance
+      - run: |
+          TAG=latest
+          case "$(node -p "require('./package.json').version")" in
+            *-*) TAG=next ;;
+          esac
+          npm publish --access public --provenance --tag "$TAG"
