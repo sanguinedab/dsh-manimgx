@@ -892,6 +892,7 @@ class Eigen(m.Scene):
       if (state.kind === 'ready') {
         const caption = state.caption || basename(src)
         const seekPreview = settings.autoplay ? undefined : (event) => seekPreviewFrame(event.currentTarget)
+        const playFromStart = settings.autoplay ? undefined : (event) => startPlaybackFromZero(event.currentTarget)
         viewer = React.createElement(
           'figure',
           { style: figureStyle },
@@ -907,6 +908,7 @@ class Eigen(m.Scene):
             'aria-label': caption,
             onLoadedData: seekPreview,
             onCanPlay: seekPreview,
+            onPlay: playFromStart,
             style: videoStyle,
           }),
           settings.showCaption ? React.createElement('figcaption', { style: captionStyle }, caption) : null,
@@ -1125,6 +1127,7 @@ class Eigen(m.Scene):
     }
 
     const previewSeekedVideos = new WeakMap()
+    const previewNeedsReset = new WeakSet()
 
     function seekPreviewFrame(video) {
       if (!Number.isFinite(video.duration) || video.duration <= 0) return
@@ -1134,6 +1137,15 @@ class Eigen(m.Scene):
         previewSeekedVideos.set(video, key)
       }
       video.currentTime = video.duration * 0.45
+      previewNeedsReset.add(video)
+    }
+
+    function startPlaybackFromZero(video) {
+      if (!previewNeedsReset.has(video)) return
+      previewNeedsReset.delete(video)
+      if (Number.isFinite(video.duration) && video.duration > 0 && Math.abs(video.currentTime - video.duration * 0.45) < 0.5) {
+        video.currentTime = 0
+      }
     }
 
     function gallerySourceUrl(item) {
@@ -1186,16 +1198,6 @@ class Eigen(m.Scene):
       const [saveError, setSaveError] = React.useState('')
       const closeRef = React.useRef(null)
       const videoRef = React.useRef(null)
-      const startedRef = React.useRef(false)
-
-      function startFromPreview(event) {
-        if (startedRef.current) return
-        startedRef.current = true
-        const video = event.currentTarget
-        if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = video.duration * 0.45
-        const playback = video.play?.()
-        if (playback && typeof playback.catch === 'function') playback.catch(() => {})
-      }
 
       function showCode() {
         videoRef.current?.pause?.()
@@ -1296,12 +1298,11 @@ class Eigen(m.Scene):
             ref: videoRef,
             className: 'dsh-manimgx-gallery-video',
             controls: true,
-            autoPlay: false,
+            autoPlay: true,
             playsInline: true,
-            preload: 'auto',
+            preload: 'metadata',
             src: galleryVideoUrl(item),
             'aria-label': item.title,
-            onLoadedData: startFromPreview,
             onError: () => setFailed(true),
           })
       videoPane = React.createElement(
@@ -2035,7 +2036,7 @@ class Eigen(m.Scene):
 .dsh-manimgx-gallery-thumb{position:relative;display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:16/9;padding:0;border:0;overflow:hidden;background:radial-gradient(circle at 72% 24%,rgba(99,102,241,.45),transparent 48%),linear-gradient(140deg,#17153a 0%,#0d1226 52%,#0a2a36 100%);color:#fff;cursor:pointer}
 .dsh-manimgx-gallery-preview{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
 .dsh-manimgx-gallery-thumb::before{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.05) 1px,transparent 1px);background-size:28px 28px;mask-image:linear-gradient(135deg,rgba(0,0,0,.55),transparent 72%);pointer-events:none}
-.dsh-manimgx-gallery-play{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;width:48px;height:48px;padding-left:2px;border:1px solid rgba(255,255,255,.28);border-radius:50%;background:rgba(255,255,255,.16);color:#fff;backdrop-filter:blur(6px);transition:transform .16s,background .16s}
+.dsh-manimgx-gallery-play{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;width:48px;height:48px;padding-left:2px;border:1px solid rgba(255,255,255,.28);border-radius:50%;background:rgba(255,255,255,.16);color:#fff;backdrop-filter:blur(6px);transition:transform .16s,background .16s;pointer-events:none}
 .dsh-manimgx-gallery-card:hover .dsh-manimgx-gallery-play,.dsh-manimgx-gallery-card:focus-within .dsh-manimgx-gallery-play{transform:scale(1.08);background:rgba(255,255,255,.26)}
 .dsh-manimgx-gallery-badge{position:absolute;right:10px;bottom:10px;padding:3px 7px;border-radius:6px;background:rgba(3,7,18,.58);color:rgba(255,255,255,.9);font-size:11px;line-height:16px;backdrop-filter:blur(8px)}
 .dsh-manimgx-gallery-card-meta{display:flex;flex-direction:column;gap:6px;min-width:0;padding:14px 14px 10px}

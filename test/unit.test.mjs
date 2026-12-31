@@ -326,9 +326,13 @@ test('video fence renders the player and switches between video and code', async
   const previewVideo = { duration: 20, currentTime: 0, src: 'blob:test-video' };
   video.props.onLoadedData({ currentTarget: previewVideo });
   assert.equal(previewVideo.currentTime, 9);
-  previewVideo.currentTime = 12;
+  video.props.onPlay({ currentTarget: previewVideo });
+  assert.equal(previewVideo.currentTime, 0);
+  previewVideo.currentTime = 4;
+  video.props.onPlay({ currentTarget: previewVideo });
+  assert.equal(previewVideo.currentTime, 4);
   video.props.onCanPlay({ currentTarget: previewVideo });
-  assert.equal(previewVideo.currentTime, 12);
+  assert.equal(previewVideo.currentTime, 4);
   assert.equal(tabs.props['aria-label'], '显示方式');
   assert.deepEqual(tabs.children.map((tab) => tab.children[0]), ['视频', '代码']);
   assert.equal(tabs.children[0].props['aria-pressed'], true);
@@ -1445,22 +1449,8 @@ test('gallery shows video previews, filters by tag, and edits metadata from the 
 
   const modalVideo = findNode(modalTree, (node) => node.type === 'video');
   assert.ok(modalVideo);
-  assert.equal(modalVideo.props.autoPlay, false);
-  assert.equal(modalVideo.props.preload, 'auto');
-  let playCalls = 0;
-  const modalFakeVideo = {
-    duration: 20,
-    currentTime: 0,
-    play() {
-      playCalls += 1;
-      return Promise.resolve();
-    },
-  };
-  modalVideo.props.onLoadedData({ currentTarget: modalFakeVideo });
-  assert.equal(modalFakeVideo.currentTime, 9);
-  assert.equal(playCalls, 1);
-  modalVideo.props.onLoadedData({ currentTarget: modalFakeVideo });
-  assert.equal(playCalls, 1);
+  assert.equal(modalVideo.props.autoPlay, true);
+  assert.equal(modalVideo.props.preload, 'metadata');
 
   const editButton = findNode(
     modalTree,
