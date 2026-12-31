@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { Writable } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
@@ -322,6 +322,10 @@ test('video fence renders the player and switches between video and code', async
   const video = videoPane.children[0].children[0];
 
   assert.equal(tree.type, 'div');
+  assert.equal(video.props.preload, 'auto');
+  const previewVideo = { duration: 20, currentTime: 0 };
+  video.props.onLoadedData({ currentTarget: previewVideo });
+  assert.equal(previewVideo.currentTime, 9);
   assert.equal(tabs.props['aria-label'], '显示方式');
   assert.deepEqual(tabs.children.map((tab) => tab.children[0]), ['视频', '代码']);
   assert.equal(tabs.children[0].props['aria-pressed'], true);
@@ -407,9 +411,16 @@ class CaptureResponse extends Writable {
   }
 }
 
-function requestGallery(handle, url, headers = {}, method = 'GET') {
+function requestGallery(handle, url, headers = {}, method = 'GET', body) {
   const response = new CaptureResponse();
-  return handle({ method, url, headers }, response).then(() => ({
+  const request = body === undefined ? { method, url, headers } : new PassThrough();
+  if (body !== undefined) {
+    request.method = method;
+    request.url = url;
+    request.headers = headers;
+    request.end(Buffer.from(body));
+  }
+  return handle(request, response).then(() => ({
     status: response.statusCode,
     headers: response.headers,
     body: Buffer.concat(response.chunks),
@@ -857,7 +868,7 @@ test('gallery API lists and deletes only safe workspace videos', async () => {
 
     const unsupported = await requestGallery(service.handleApi, '/dsh-manimgx/gallery', {}, 'POST');
     assert.equal(unsupported.status, 405);
-    assert.equal(unsupported.headers.Allow, 'GET, DELETE');
+    assert.equal(unsupported.headers.Allow, 'GET, DELETE, PUT');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -965,12 +976,12 @@ test('gallery searches and shows title, description, tags, and source metadata',
     assert.match(text, /均值不等式的几何解释/, query);
     assert.doesNotMatch(text, /Other title/, query);
   }
-  const thumb = findNode(
+  const openButton = findNode(
     app.render(),
-    (node) => node.props?.className === 'dsh-manimgx-gallery-thumb',
+    (node) => node.type === 'button' && node.props?.className === 'dsh-manimgx-gallery-card-open',
   );
-  assert.ok(thumb, 'filtered video card has a play button');
-  thumb.props.onClick();
+  assert.ok(openButton, 'filtered video card opens the player');
+  openButton.props.onClick();
   const player = findNode(
     app.render(),
     (node) => typeof node.type === 'function' && node.props?.item?.workspaceId === 'a',
@@ -1011,9 +1022,12 @@ test('gallery previews and copies the linked Python source', async () => {
   app.render();
   const cleanups = app.effects.splice(0).map((effect) => effect()).filter((cleanup) => typeof cleanup === 'function');
   await new Promise((resolve) => setTimeout(resolve, 0));
-  const thumb = findNode(app.render(), (node) => node.props?.className === 'dsh-manimgx-gallery-thumb');
-  assert.ok(thumb);
-  thumb.props.onClick();
+  const openButton = findNode(
+    app.render(),
+    (node) => node.type === 'button' && node.props?.className === 'dsh-manimgx-gallery-card-open',
+  );
+  assert.ok(openButton);
+  openButton.props.onClick();
   const player = findNode(
     app.render(),
     (node) => typeof node.type === 'function' && node.props?.item?.workspaceId === 'a',
@@ -1053,6 +1067,7 @@ test('gallery previews and copies the linked Python source', async () => {
   const copy = findNode(modalTree, (node) => node.type?.name === 'CopyCodeButton');
   assert.ok(copy);
   const copyCleanups = app.effects.splice(0).map((effect) => effect()).filter((cleanup) => typeof cleanup === 'function');
+  const copyHookBase = app.hookIndex;
   let copyTree = copy.type(copy.props);
   const copyButton = findNode(
     copyTree,
@@ -1061,7 +1076,7 @@ test('gallery previews and copies the linked Python source', async () => {
   assert.ok(copyButton);
   copyButton.props.onClick();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  app.hookIndex = modalBase + 5;
+  app.hookIndex = copyHookBase;
   copyTree = copy.type(copy.props);
   assert.equal(copyTree.props['aria-label'], 'Copied');
   assert.equal(copyTree.children[0].type.name, 'CheckIcon');
@@ -1130,9 +1145,9 @@ test('gallery delete confirmation warns about broken conversation renders', asyn
 
   const deleteButton = findNode(
     app.render(),
-    (node) => node.type === 'button' && node.props?.className === 'dsh-manimgx-gallery-delete',
+    (node) => node.type === 'button' && node.props?.['aria-label'] === 'Delete: Test clip',
   );
-  assert.ok(deleteButton, 'gallery card has a delete button');
+  assert.ok(deleteButton, 'gallery card has a delete action');
   deleteButton.props.onClick();
 
   const modal = findNode(
@@ -1175,4 +1190,283 @@ test('gallery range parser handles open, suffix, and invalid ranges', async () =
   assert.equal(parseGalleryRange('bytes=5-2', 10), 'invalid');
   assert.equal(parseGalleryRange('bytes=-0', 10), 'invalid');
   assert.equal(parseGalleryRange('items=0-1', 10), 'invalid');
+});
+
+test('gallery metadata PUT updates video.json atomically and validates input', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-manimgx-put-'));
+  try {
+    const workspace = path.join(root, 'workspace');
+    const scene = path.join(workspace, '.dsh-manimgx', 'scene');
+    await mkdir(scene, { recursive: true });
+    await writeFile(path.join(scene, 'video.mp4'), 'video');
+    await writeFile(
+      path.join(scene, 'video.json'),
+      JSON.stringify({ version: 1, title: 'Old', description: '', tags: [], source: 'scene.py', custom: 'keep' }),
+    );
+    const workspaces = [{ id: 'a', title: 'A', path: workspace }];
+    const registry = {
+      list: () => workspaces,
+      get: (id) => workspaces.find((candidate) => candidate.id === id),
+    };
+    const service = (await import(path.join(packageRoot, 'index.js'))).createGallery(() => registry);
+    const url = '/dsh-manimgx/gallery?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/scene/video.mp4');
+
+    const updated = await requestGallery(
+      service.handleApi,
+      url,
+      {},
+      'PUT',
+      JSON.stringify({ title: '  New title  ', description: 'New description', tags: ['algebra', 'Algebra', '  ', 'eigen'] }),
+    );
+    assert.equal(updated.status, 200);
+    assert.deepEqual(JSON.parse(updated.body.toString()), {
+      title: 'New title',
+      description: 'New description',
+      tags: ['algebra', 'eigen'],
+    });
+    const stored = JSON.parse(await readFile(path.join(scene, 'video.json'), 'utf8'));
+    assert.equal(stored.title, 'New title');
+    assert.equal(stored.description, 'New description');
+    assert.deepEqual(stored.tags, ['algebra', 'eigen']);
+    assert.equal(stored.source, 'scene.py');
+    assert.equal(stored.custom, 'keep');
+
+    const invalidJson = await requestGallery(service.handleApi, url, {}, 'PUT', '{not json');
+    assert.equal(invalidJson.status, 400);
+    const emptyTitle = await requestGallery(
+      service.handleApi,
+      url,
+      {},
+      'PUT',
+      JSON.stringify({ title: '   ', description: '', tags: [] }),
+    );
+    assert.equal(emptyTitle.status, 400);
+    const tooManyTags = await requestGallery(
+      service.handleApi,
+      url,
+      {},
+      'PUT',
+      JSON.stringify({ title: 'T', description: '', tags: Array.from({ length: 33 }, (_, index) => `t${index}`) }),
+    );
+    assert.equal(tooManyTags.status, 400);
+    const missing = await requestGallery(
+      service.handleApi,
+      '/dsh-manimgx/gallery?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/missing.mp4'),
+      {},
+      'PUT',
+      JSON.stringify({ title: 'T', description: '', tags: [] }),
+    );
+    assert.equal(missing.status, 404);
+    const traversal = await requestGallery(
+      service.handleApi,
+      '/dsh-manimgx/gallery?workspaceId=a&path=' + encodeURIComponent('../outside.mp4'),
+      {},
+      'PUT',
+      JSON.stringify({ title: 'T', description: '', tags: [] }),
+    );
+    assert.equal(traversal.status, 400);
+    assert.equal(JSON.parse(await readFile(path.join(scene, 'video.json'), 'utf8')).title, 'New title');
+
+    const rejected = await requestGallery(
+      service.handleReveal,
+      '/dsh-manimgx/gallery/reveal?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/missing.mp4'),
+      {},
+      'POST',
+    );
+    assert.equal(rejected.status, 404);
+    const revealGet = await requestGallery(
+      service.handleReveal,
+      '/dsh-manimgx/gallery/reveal?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/scene/video.mp4'),
+    );
+    assert.equal(revealGet.status, 405);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('gallery video route sets attachment disposition when download is requested', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-manimgx-download-'));
+  try {
+    const workspace = path.join(root, 'workspace');
+    const scene = path.join(workspace, '.dsh-manimgx', 'scene');
+    await mkdir(scene, { recursive: true });
+    await writeFile(path.join(scene, 'video.mp4'), 'video');
+    const workspaces = [{ id: 'a', title: 'A', path: workspace }];
+    const registry = {
+      list: () => workspaces,
+      get: (id) => workspaces.find((candidate) => candidate.id === id),
+    };
+    const service = (await import(path.join(packageRoot, 'index.js'))).createGallery(() => registry);
+    const base = '/dsh-manimgx/gallery/video?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/scene/video.mp4');
+    const inline = await requestGallery(service.handle, base);
+    assert.equal(inline.headers['Content-Disposition'], undefined);
+    const download = await requestGallery(service.handle, `${base}&download=1`);
+    assert.equal(download.status, 200);
+    assert.match(download.headers['Content-Disposition'], /^attachment; filename="video\.mp4"/);
+    assert.equal(download.body.toString(), 'video');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('gallery shows video previews, filters by tag, and edits metadata from the player', async () => {
+  const calls = [];
+  const app = await loadGalleryForTest(async (url, options = {}) => {
+    calls.push({ url, options });
+    if (url === '/dsh-manimgx/gallery') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          videos: [
+            {
+              workspaceId: 'a',
+              workspaceTitle: 'A',
+              path: '.dsh-manimgx/one/video.mp4',
+              title: 'One',
+              name: 'video.mp4',
+              size: 1000,
+              mtime: new Date(0).toISOString(),
+              tags: ['dynamics'],
+              description: 'First',
+            },
+            {
+              workspaceId: 'a',
+              workspaceTitle: 'A',
+              path: '.dsh-manimgx/two/video.mp4',
+              title: 'Two',
+              name: 'video.mp4',
+              size: 1000,
+              mtime: new Date(0).toISOString(),
+              tags: ['other'],
+            },
+          ],
+        }),
+      };
+    }
+    if (url.startsWith('/dsh-manimgx/gallery/reveal')) {
+      return { ok: true, status: 200, json: async () => ({ revealed: true }) };
+    }
+    if (options.method === 'PUT') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ title: 'One edited', description: 'Edited', tags: ['a', 'b'] }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+
+  app.render();
+  const cleanups = app.effects.splice(0).map((effect) => effect()).filter((cleanup) => typeof cleanup === 'function');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  let tree = app.render();
+  const preview = findNode(
+    tree,
+    (node) => node.type === 'video' && node.props?.className === 'dsh-manimgx-gallery-preview',
+  );
+  assert.ok(preview, 'card renders a first-frame video preview');
+  assert.equal(
+    preview.props.src,
+    '/dsh-manimgx/gallery/video?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/one/video.mp4') + '#t=1.0',
+  );
+
+  const tagButton = findNode(
+    tree,
+    (node) =>
+      node.type === 'button' &&
+      node.props?.className === 'dsh-manimgx-gallery-tag' &&
+      textOf(node).join('') === 'dynamics',
+  );
+  assert.ok(tagButton, 'card tag is clickable');
+  tagButton.props.onClick();
+  tree = app.render();
+  assert.match(textOf(tree).join(' '), /One/);
+  assert.doesNotMatch(textOf(tree).join(' '), /Two/);
+
+  const input = findNode(tree, (node) => node.type === 'input' && node.props?.className === 'dsh-manimgx-gallery-input');
+  input.props.onChange({ target: { value: '' } });
+  tree = app.render();
+  const actionGroup = findNode(
+    tree,
+    (node) => node.type === 'div' && node.props?.className === 'dsh-manimgx-gallery-card-actions',
+  );
+  assert.ok(actionGroup, 'download, reveal and delete share one card action group');
+  assert.equal(actionGroup.props.role, 'group');
+  assert.equal(actionGroup.props['aria-label'], 'Video actions');
+  const revealButton = findNode(
+    actionGroup,
+    (node) => node.type === 'button' && node.props?.['aria-label'] === 'Show in Finder: One',
+  );
+  assert.ok(revealButton);
+  const download = findNode(
+    actionGroup,
+    (node) => node.type === 'a' && node.props?.['aria-label'] === 'Download: One',
+  );
+  assert.ok(download);
+  assert.equal(download.props.download, 'video.mp4');
+  assert.equal(
+    download.props.href,
+    '/dsh-manimgx/gallery/video?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/one/video.mp4') + '&download=1',
+  );
+  assert.ok(
+    findNode(actionGroup, (node) => node.type === 'button' && node.props?.['aria-label'] === 'Delete: One'),
+    'delete stays on the card',
+  );
+  revealButton.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.url === '/dsh-manimgx/gallery/reveal?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/one/video.mp4') &&
+        call.options.method === 'POST',
+    ),
+    'reveal button posts to the reveal route',
+  );
+
+  const openButton = findNode(
+    tree,
+    (node) => node.type === 'button' && node.props?.className === 'dsh-manimgx-gallery-card-open',
+  );
+  assert.ok(openButton, 'the whole card opens the player');
+  openButton.props.onClick();
+  tree = app.render();
+  const player = findNode(tree, (node) => typeof node.type === 'function' && node.type.name === 'PlayerModal');
+  assert.ok(player);
+
+  const modalBase = app.hookIndex;
+  app.hookIndex = modalBase;
+  let modalTree = player.type(player.props);
+  app.effects.splice(0);
+
+  const editButton = findNode(
+    modalTree,
+    (node) => node.type === 'button' && node.props?.['aria-label'] === 'Edit info',
+  );
+  assert.ok(editButton);
+  editButton.props.onClick();
+  app.hookIndex = modalBase;
+  modalTree = player.type(player.props);
+  const titleInput = findNode(modalTree, (node) => node.type === 'input' && node.props?.maxLength === 200);
+  assert.ok(titleInput);
+  titleInput.props.onChange({ target: { value: 'One edited' } });
+  app.hookIndex = modalBase;
+  modalTree = player.type(player.props);
+  const saveButton = findNode(modalTree, (node) => node.type === 'button' && textOf(node).join('') === 'Save');
+  assert.ok(saveButton);
+  saveButton.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const putCall = calls.find((call) => call.options?.method === 'PUT');
+  assert.ok(putCall);
+  assert.equal(
+    putCall.url,
+    '/dsh-manimgx/gallery?workspaceId=a&path=' + encodeURIComponent('.dsh-manimgx/one/video.mp4'),
+  );
+  assert.equal(JSON.parse(putCall.options.body).title, 'One edited');
+  app.hookIndex = modalBase;
+  assert.match(textOf(player.type(player.props)).join(' '), /One edited/);
+  assert.match(textOf(app.render()).join(' '), /One edited/);
+  for (const cleanup of cleanups) cleanup();
 });

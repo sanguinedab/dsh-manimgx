@@ -53,12 +53,16 @@ Euler's formula, rendered with ManimGX
 Open **ManimGX Library** in the DSH sidebar to browse the MP4 files ManimGX
 rendered under `.dsh-manimgx/` in your workspaces. The library reads the
 `video.json` next to each video and searches title, description, tags, source
-filename, filename, path, and workspace. Click a card to play it inline;
-switch the player between **Video** and **Code** to preview or copy the
-syntax-highlighted Python source, or delete a file after confirming. The
-confirmation warns that video renders in existing conversations will fail
-after deletion. The library reads the filesystem on demand; it does not keep a
-database or generate thumbnails.
+filename, filename, path, and workspace; clicking a tag filters by it. Cards
+show a muted preview frame from the middle of the video itself; there is no poster image
+to maintain. Clicking anywhere on a card opens the
+player modal; switch between **Video** and **Code** to preview or copy the
+syntax-highlighted Python source, and use the pencil icon in the header to edit
+the title, description, and tags and write them back to `video.json`. Each card
+has its own action row grouping download, reveal in Finder (Explorer on Windows,
+the containing folder on Linux), and delete. Delete requires confirmation and
+warns that video renders in existing conversations will fail afterward. The
+library reads the filesystem on demand; it does not keep a database.
 
 Deletion permanently removes the MP4 from the workspace. Only `.mp4` files
 inside `.dsh-manimgx/` are listed, played, or removable.

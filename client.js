@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const GALLERY_API_ROUTE = `/dsh-manimgx/gallery`
     const GALLERY_VIDEO_ROUTE = `/dsh-manimgx/gallery/video`
     const GALLERY_SOURCE_ROUTE = `/dsh-manimgx/gallery/source`
+    const GALLERY_REVEAL_ROUTE = `/dsh-manimgx/gallery/reveal`
     const DEMO_VIDEO_ROUTE = `/dsh-manimgx/demo.mp4`
     const SETTINGS_NAMESPACE = `dsh-manimgx`
     const SETTINGS_PAGE_KEY = `dsh-manimgx`
@@ -63,10 +64,23 @@ window.__ModuleLoader__.load({
             galleryDeleteWarning: '删除后，已有会话中引用这个视频的渲染区域会加载失败。',
             galleryCancel: '取消',
             galleryPlay: '播放',
+            galleryOpen: '打开',
+            galleryActions: '视频操作',
             galleryClose: '关闭',
             galleryVideoError: '视频无法播放',
             galleryNoSource: '这个视频没有关联源码。',
             gallerySource: '源码',
+            galleryDownload: '下载',
+            galleryReveal: '在 Finder 中显示',
+            galleryRevealFailed: '无法打开所在文件夹',
+            galleryEdit: '编辑信息',
+            galleryEditTitle: '标题',
+            galleryEditDescription: '简介',
+            galleryEditTags: '标签',
+            galleryEditTagsHint: '用逗号分隔，例如：线性代数, 特征值',
+            gallerySave: '保存',
+            gallerySaving: '正在保存…',
+            gallerySaveFailed: '保存失败',
             galleryCount: (count) => `${count} 个视频`,
             settingsTitle: '播放与展示',
             settingsDesc: '这些设置只影响对话中的内联视频卡片。保存后对当前 DSH profile 生效，已打开的卡片也会立即更新。',
@@ -133,10 +147,23 @@ window.__ModuleLoader__.load({
             galleryDeleteWarning: 'After deletion, video renders that reference this file in existing conversations will fail to load.',
             galleryCancel: 'Cancel',
             galleryPlay: 'Play',
+            galleryOpen: 'Open',
+            galleryActions: 'Video actions',
             galleryClose: 'Close',
             galleryVideoError: 'The video could not be played',
             galleryNoSource: 'This video has no linked source.',
             gallerySource: 'Source',
+            galleryDownload: 'Download',
+            galleryReveal: 'Show in Finder',
+            galleryRevealFailed: 'Could not open the containing folder',
+            galleryEdit: 'Edit info',
+            galleryEditTitle: 'Title',
+            galleryEditDescription: 'Description',
+            galleryEditTags: 'Tags',
+            galleryEditTagsHint: 'Comma-separated, e.g. linear algebra, eigenvalues',
+            gallerySave: 'Save',
+            gallerySaving: 'Saving…',
+            gallerySaveFailed: 'Save failed',
             galleryCount: (count) => `${count} video${count === 1 ? '' : 's'}`,
             settingsTitle: 'Playback & display',
             settingsDesc: 'These settings only affect inline video cards in conversations. Saving applies to the current DSH profile and updates cards already on screen.',
@@ -864,19 +891,22 @@ class Eigen(m.Scene):
       let viewer
       if (state.kind === 'ready') {
         const caption = state.caption || basename(src)
+        const seekPreview = settings.autoplay ? undefined : (event) => seekPreviewFrame(event.currentTarget)
         viewer = React.createElement(
           'figure',
           { style: figureStyle },
           React.createElement('video', {
             controls: true,
             playsInline: true,
-            preload: 'metadata',
+            preload: settings.autoplay ? 'metadata' : 'auto',
             autoPlay: settings.autoplay,
             muted: settings.autoplay,
             loop: settings.loop,
             ref: videoRef,
             src: state.url,
             'aria-label': caption,
+            onLoadedData: seekPreview,
+            onCanPlay: seekPreview,
             style: videoStyle,
           }),
           settings.showCaption ? React.createElement('figcaption', { style: captionStyle }, caption) : null,
@@ -994,6 +1024,26 @@ class Eigen(m.Scene):
       ])
     }
 
+    function EditIcon({ size = 16 }) {
+      return svgIcon(size, [
+        React.createElement('path', { key: 'body', d: 'M12 20h9' }),
+        React.createElement('path', { key: 'pencil', d: 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z' }),
+      ])
+    }
+
+    function DownloadIcon({ size = 16 }) {
+      return svgIcon(size, [
+        React.createElement('path', { key: 'arrow', d: 'M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5' }),
+        React.createElement('path', { key: 'tray', d: 'M4 19h16' }),
+      ])
+    }
+
+    function RevealIcon({ size = 16 }) {
+      return svgIcon(size, [
+        React.createElement('path', { key: 'folder', d: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z' }),
+      ])
+    }
+
     function CloseIcon({ size = 18 }) {
       return svgIcon(size, [React.createElement('path', { key: 'x', d: 'm6 6 12 12M18 6 6 18' })])
     }
@@ -1074,6 +1124,10 @@ class Eigen(m.Scene):
       return `${GALLERY_VIDEO_ROUTE}?workspaceId=${encodeURIComponent(item.workspaceId)}&path=${encodeURIComponent(item.path)}`
     }
 
+    function seekPreviewFrame(video) {
+      if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = video.duration * 0.45
+    }
+
     function gallerySourceUrl(item) {
       return `${GALLERY_SOURCE_ROUTE}?workspaceId=${encodeURIComponent(item.workspaceId)}&path=${encodeURIComponent(item.path)}`
     }
@@ -1109,16 +1163,65 @@ class Eigen(m.Scene):
       )
     }
 
-    function PlayerModal({ item, t, chinese, onClose }) {
+    function PlayerModal({ item, t, chinese, onClose, onUpdated, onTagClick }) {
       const [failed, setFailed] = React.useState(false)
       const [view, setView] = React.useState('video')
       const [codeState, setCodeState] = React.useState({ kind: 'idle' })
+      const [meta, setMeta] = React.useState({
+        title: item.title,
+        description: item.description,
+        tags: Array.isArray(item.tags) ? item.tags : [],
+      })
+      const [editing, setEditing] = React.useState(false)
+      const [draft, setDraft] = React.useState({ title: '', description: '', tags: '' })
+      const [saving, setSaving] = React.useState(false)
+      const [saveError, setSaveError] = React.useState('')
       const closeRef = React.useRef(null)
       const videoRef = React.useRef(null)
 
       function showCode() {
         videoRef.current?.pause?.()
         setView('code')
+      }
+
+      function startEdit() {
+        setDraft({ title: meta.title, description: meta.description, tags: meta.tags.join(', ') })
+        setSaveError('')
+        setEditing(true)
+      }
+
+      function saveEdit() {
+        if (saving) return
+        setSaving(true)
+        setSaveError('')
+        const patch = {
+          title: draft.title,
+          description: draft.description,
+          tags: draft.tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
+        }
+        Promise.resolve()
+          .then(() =>
+            galleryRequest(
+              `${GALLERY_API_ROUTE}?workspaceId=${encodeURIComponent(item.workspaceId)}&path=${encodeURIComponent(item.path)}`,
+              {
+                method: `PUT`,
+                headers: { 'Content-Type': `application/json` },
+                body: JSON.stringify(patch),
+              },
+            ),
+          )
+          .then((result) => {
+            const next = {
+              title: typeof result?.title === 'string' ? result.title : patch.title.trim(),
+              description: typeof result?.description === 'string' ? result.description : patch.description.trim(),
+              tags: Array.isArray(result?.tags) ? result.tags : patch.tags,
+            }
+            setMeta(next)
+            setEditing(false)
+            onUpdated?.(next)
+          })
+          .catch((error) => setSaveError(`${t.gallerySaveFailed}: ${errorMessage(error)}`))
+          .finally(() => setSaving(false))
       }
 
       React.useEffect(() => {
@@ -1162,7 +1265,7 @@ class Eigen(m.Scene):
           window.removeEventListener('keydown', onKeyDown)
           if (previous && typeof previous.focus === 'function') previous.focus()
         }
-      }, [])
+      }, [onClose])
 
       let videoPane = failed
         ? React.createElement(
@@ -1237,18 +1340,35 @@ class Eigen(m.Scene):
           React.createElement(
             'div',
             { className: 'dsh-manimgx-gallery-modal-head' },
-            React.createElement('h2', { id: `dsh-manimgx-player-title`, className: 'dsh-manimgx-gallery-modal-title' }, item.title),
+            React.createElement('h2', { id: `dsh-manimgx-player-title`, className: 'dsh-manimgx-gallery-modal-title' }, meta.title),
             React.createElement(
-              'button',
-              {
-                type: 'button',
-                ref: closeRef,
-                className: 'dsh-manimgx-gallery-iconbtn',
-                'aria-label': t.galleryClose,
-                title: t.galleryClose,
-                onClick: onClose,
-              },
-              React.createElement(CloseIcon),
+              'div',
+              { className: 'dsh-manimgx-gallery-modal-head-actions' },
+              editing
+                ? null
+                : React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dsh-manimgx-gallery-iconbtn',
+                      'aria-label': t.galleryEdit,
+                      title: t.galleryEdit,
+                      onClick: startEdit,
+                    },
+                    React.createElement(EditIcon),
+                  ),
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  ref: closeRef,
+                  className: 'dsh-manimgx-gallery-iconbtn',
+                  'aria-label': t.galleryClose,
+                  title: t.galleryClose,
+                  onClick: onClose,
+                },
+                React.createElement(CloseIcon),
+              ),
             ),
           ),
           React.createElement(
@@ -1285,16 +1405,88 @@ class Eigen(m.Scene):
               { className: 'dsh-manimgx-gallery-video-meta' },
               [item.workspaceTitle, formatBytes(item.size), formatGalleryDate(item.mtime, chinese)].filter(Boolean).join(' · '),
             ),
-            item.description
-              ? React.createElement('p', { className: 'dsh-manimgx-gallery-video-desc' }, item.description)
-              : null,
-            Array.isArray(item.tags) && item.tags.length > 0
+            editing
               ? React.createElement(
                   'div',
-                  { className: 'dsh-manimgx-gallery-tags' },
-                  ...item.tags.map((tag) => React.createElement('span', { key: tag, className: 'dsh-manimgx-gallery-tag' }, tag)),
+                  { className: 'dsh-manimgx-gallery-editform' },
+                  React.createElement('label', { className: 'dsh-manimgx-gallery-field' }, t.galleryEditTitle),
+                  React.createElement('input', {
+                    type: 'text',
+                    className: 'dsh-manimgx-gallery-field-input',
+                    value: draft.title,
+                    maxLength: 200,
+                    onChange: (event) => setDraft({ ...draft, title: event.target.value }),
+                  }),
+                  React.createElement('label', { className: 'dsh-manimgx-gallery-field' }, t.galleryEditDescription),
+                  React.createElement('textarea', {
+                    className: 'dsh-manimgx-gallery-field-input',
+                    rows: 3,
+                    value: draft.description,
+                    maxLength: 2000,
+                    onChange: (event) => setDraft({ ...draft, description: event.target.value }),
+                  }),
+                  React.createElement('label', { className: 'dsh-manimgx-gallery-field' }, t.galleryEditTags),
+                  React.createElement('input', {
+                    type: 'text',
+                    className: 'dsh-manimgx-gallery-field-input',
+                    value: draft.tags,
+                    placeholder: t.galleryEditTagsHint,
+                    onChange: (event) => setDraft({ ...draft, tags: event.target.value }),
+                  }),
+                  saveError === ''
+                    ? null
+                    : React.createElement('div', { className: 'dsh-manimgx-gallery-banner', role: 'alert' }, saveError),
+                  React.createElement(
+                    'div',
+                    { className: 'dsh-manimgx-gallery-actions' },
+                    React.createElement(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dsh-manimgx-gallery-button',
+                        disabled: saving,
+                        onClick: () => setEditing(false),
+                      },
+                      t.galleryCancel,
+                    ),
+                    React.createElement(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dsh-manimgx-gallery-button is-primary',
+                        disabled: saving,
+                        onClick: saveEdit,
+                      },
+                      saving ? t.gallerySaving : t.gallerySave,
+                    ),
+                  ),
                 )
-              : null,
+              : React.createElement(
+                  'div',
+                  { className: 'dsh-manimgx-gallery-detail' },
+                  meta.description
+                    ? React.createElement('p', { className: 'dsh-manimgx-gallery-video-desc' }, meta.description)
+                    : null,
+                  meta.tags.length > 0
+                    ? React.createElement(
+                        'div',
+                        { className: 'dsh-manimgx-gallery-tags' },
+                        ...meta.tags.map((tag) =>
+                          React.createElement(
+                            'button',
+                            {
+                              key: tag,
+                              type: 'button',
+                              className: 'dsh-manimgx-gallery-tag',
+                              title: `${t.gallerySearch}: ${tag}`,
+                              onClick: () => onTagClick?.(tag),
+                            },
+                            tag,
+                          ),
+                        ),
+                      )
+                    : null,
+                ),
             React.createElement('div', { className: 'dsh-manimgx-gallery-video-path' }, item.path),
             item.source
               ? React.createElement(
@@ -1418,6 +1610,7 @@ class Eigen(m.Scene):
       const [pendingDelete, setPendingDelete] = React.useState(null)
       const [deleting, setDeleting] = React.useState(false)
       const [actionError, setActionError] = React.useState('')
+      const [revealingKey, setRevealingKey] = React.useState('')
       const requestId = React.useRef(0)
       const alive = React.useRef(false)
 
@@ -1506,6 +1699,36 @@ class Eigen(m.Scene):
           })
       }
 
+      function updateItem(updated) {
+        if (selected === null) return
+        setState((previous) => ({
+          ...previous,
+          items: previous.items.map((item) =>
+            item.workspaceId === selected.workspaceId && item.path === selected.path ? { ...item, ...updated } : item,
+          ),
+        }))
+      }
+
+      function revealItem(target) {
+        const key = `${target.workspaceId}:${target.path}`
+        if (revealingKey === key) return
+        setRevealingKey(key)
+        setActionError('')
+        Promise.resolve()
+          .then(() =>
+            galleryRequest(
+              `${GALLERY_REVEAL_ROUTE}?workspaceId=${encodeURIComponent(target.workspaceId)}&path=${encodeURIComponent(target.path)}`,
+              { method: `POST` },
+            ),
+          )
+          .catch((error) => {
+            if (alive.current) setActionError(`${t.galleryRevealFailed}: ${errorMessage(error)}`)
+          })
+          .finally(() => {
+            if (alive.current) setRevealingKey('')
+          })
+      }
+
       let content
       if (state.kind === 'loading') {
         content = galleryStateBox(
@@ -1552,10 +1775,25 @@ class Eigen(m.Scene):
                 'button',
                 {
                   type: 'button',
-                  className: 'dsh-manimgx-gallery-thumb',
-                  'aria-label': `${t.galleryPlay}: ${item.title}`,
+                  className: 'dsh-manimgx-gallery-card-open',
+                  'aria-label': `${t.galleryOpen}: ${item.title}`,
                   onClick: () => setSelected(item),
                 },
+              ),
+              React.createElement(
+                'div',
+                { className: 'dsh-manimgx-gallery-thumb' },
+                React.createElement('video', {
+                  className: 'dsh-manimgx-gallery-preview',
+                  src: `${galleryVideoUrl(item)}#t=1.0`,
+                  muted: true,
+                  playsInline: true,
+                  preload: 'auto',
+                  tabIndex: -1,
+                  'aria-hidden': 'true',
+                  onLoadedData: (event) => seekPreviewFrame(event.currentTarget),
+                  onCanPlay: (event) => seekPreviewFrame(event.currentTarget),
+                }),
                 React.createElement('span', { className: 'dsh-manimgx-gallery-play' }, React.createElement(PlayIcon, { size: 24 })),
                 formatBytes(item.size) === ''
                   ? null
@@ -1568,17 +1806,6 @@ class Eigen(m.Scene):
                   'div',
                   { className: 'dsh-manimgx-gallery-card-title-row' },
                   React.createElement('h2', { className: 'dsh-manimgx-gallery-card-title', title: item.title }, item.title),
-                  React.createElement(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dsh-manimgx-gallery-delete',
-                      'aria-label': `${t.galleryDelete}: ${item.title}`,
-                      title: t.galleryDelete,
-                      onClick: () => setPendingDelete(item),
-                    },
-                    React.createElement(TrashIcon),
-                  ),
                 ),
                 item.description
                   ? React.createElement(
@@ -1591,7 +1818,19 @@ class Eigen(m.Scene):
                   ? React.createElement(
                       'div',
                       { className: 'dsh-manimgx-gallery-tags is-card' },
-                      ...tags.slice(0, 3).map((tag) => React.createElement('span', { key: tag, className: 'dsh-manimgx-gallery-tag' }, tag)),
+                      ...tags.slice(0, 3).map((tag) =>
+                        React.createElement(
+                          'button',
+                          {
+                            key: tag,
+                            type: 'button',
+                            className: 'dsh-manimgx-gallery-tag',
+                            title: `${t.gallerySearch}: ${tag}`,
+                            onClick: () => setQuery(tag),
+                          },
+                          tag,
+                        ),
+                      ),
                       tags.length > 3
                         ? React.createElement('span', { className: 'dsh-manimgx-gallery-tag is-more' }, `+${tags.length - 3}`)
                         : null,
@@ -1602,6 +1841,48 @@ class Eigen(m.Scene):
                   'div',
                   { className: 'dsh-manimgx-gallery-card-sub', title: item.path },
                   [formatGalleryDate(item.mtime, chinese), item.path].filter(Boolean).join(' · '),
+                ),
+              ),
+              React.createElement(
+                'div',
+                {
+                  className: 'dsh-manimgx-gallery-card-actions',
+                  role: 'group',
+                  'aria-label': t.galleryActions,
+                },
+                React.createElement(
+                  'a',
+                  {
+                    className: 'dsh-manimgx-gallery-card-action',
+                    href: `${galleryVideoUrl(item)}&download=1`,
+                    download: basename(item.path),
+                    'aria-label': `${t.galleryDownload}: ${item.title}`,
+                    title: t.galleryDownload,
+                  },
+                  React.createElement(DownloadIcon),
+                ),
+                React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-manimgx-gallery-card-action',
+                    'aria-label': `${t.galleryReveal}: ${item.title}`,
+                    title: t.galleryReveal,
+                    disabled: revealingKey === key,
+                    onClick: () => revealItem(item),
+                  },
+                  React.createElement(RevealIcon),
+                ),
+                React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-manimgx-gallery-card-action is-danger',
+                    'aria-label': `${t.galleryDelete}: ${item.title}`,
+                    title: t.galleryDelete,
+                    onClick: () => setPendingDelete(item),
+                  },
+                  React.createElement(TrashIcon),
                 ),
               ),
             )
@@ -1618,6 +1899,11 @@ class Eigen(m.Scene):
             t,
             chinese,
             onClose: () => setSelected(null),
+            onUpdated: updateItem,
+            onTagClick: (tag) => {
+              setQuery(tag)
+              setSelected(null)
+            },
           }),
         )
       }
@@ -1714,7 +2000,7 @@ class Eigen(m.Scene):
 .dsh-manimgx-gallery-iconbtn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;flex:none;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);cursor:pointer;transition:color .15s,border-color .15s,background .15s}
 .dsh-manimgx-gallery-iconbtn:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
 .dsh-manimgx-gallery-iconbtn:disabled{opacity:.55;cursor:default}
-.dsh-manimgx-gallery-iconbtn:focus-visible,.dsh-manimgx-gallery-button:focus-visible,.dsh-manimgx-gallery-thumb:focus-visible,.dsh-manimgx-gallery-delete:focus-visible,.dsh-manimgx-gallery-input:focus-visible{outline:2px solid var(--dsw-alias-border-l2);outline-offset:2px}
+.dsh-manimgx-gallery-iconbtn:focus-visible,.dsh-manimgx-gallery-button:focus-visible,.dsh-manimgx-gallery-card-action:focus-visible,.dsh-manimgx-gallery-card-open:focus-visible,.dsh-manimgx-gallery-input:focus-visible{outline:2px solid var(--dsw-alias-border-l2);outline-offset:2px}
 .dsh-manimgx-gallery-toolbar{display:flex;align-items:center;gap:16px;margin-bottom:22px}
 .dsh-manimgx-gallery-search{position:relative;display:flex;align-items:center;flex:1;max-width:560px;min-width:0}
 .dsh-manimgx-gallery-search>svg{position:absolute;left:13px;color:var(--dsw-alias-label-secondary);pointer-events:none}
@@ -1724,24 +2010,31 @@ class Eigen(m.Scene):
 .dsh-manimgx-gallery-count{margin-left:auto;flex:none;font-size:12px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .dsh-manimgx-gallery-banner{display:flex;align-items:center;gap:8px;margin-bottom:16px;padding:10px 12px;border:1px solid rgba(201,55,44,.35);border-radius:10px;background:rgba(201,55,44,.08);color:#c9372c;font-size:12px;line-height:1.5}
 .dsh-manimgx-gallery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:20px}
-.dsh-manimgx-gallery-card{display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);transition:transform .16s,border-color .16s,box-shadow .16s}
+.dsh-manimgx-gallery-card{position:relative;display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);transition:transform .16s,border-color .16s,box-shadow .16s}
 .dsh-manimgx-gallery-card:hover{transform:translateY(-2px);border-color:var(--dsw-alias-border-l2);box-shadow:0 10px 28px rgba(0,0,0,.10)}
+.dsh-manimgx-gallery-card-open{position:absolute;inset:0;z-index:1;box-sizing:border-box;padding:0;border:0;border-radius:inherit;background:transparent;cursor:pointer}
 .dsh-manimgx-gallery-thumb{position:relative;display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:16/9;padding:0;border:0;overflow:hidden;background:radial-gradient(circle at 72% 24%,rgba(99,102,241,.45),transparent 48%),linear-gradient(140deg,#17153a 0%,#0d1226 52%,#0a2a36 100%);color:#fff;cursor:pointer}
+.dsh-manimgx-gallery-preview{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
 .dsh-manimgx-gallery-thumb::before{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.05) 1px,transparent 1px);background-size:28px 28px;mask-image:linear-gradient(135deg,rgba(0,0,0,.55),transparent 72%);pointer-events:none}
 .dsh-manimgx-gallery-play{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;width:48px;height:48px;padding-left:2px;border:1px solid rgba(255,255,255,.28);border-radius:50%;background:rgba(255,255,255,.16);color:#fff;backdrop-filter:blur(6px);transition:transform .16s,background .16s}
-.dsh-manimgx-gallery-thumb:hover .dsh-manimgx-gallery-play,.dsh-manimgx-gallery-thumb:focus-visible .dsh-manimgx-gallery-play{transform:scale(1.08);background:rgba(255,255,255,.26)}
+.dsh-manimgx-gallery-card:hover .dsh-manimgx-gallery-play,.dsh-manimgx-gallery-card:focus-within .dsh-manimgx-gallery-play{transform:scale(1.08);background:rgba(255,255,255,.26)}
 .dsh-manimgx-gallery-badge{position:absolute;right:10px;bottom:10px;padding:3px 7px;border-radius:6px;background:rgba(3,7,18,.58);color:rgba(255,255,255,.9);font-size:11px;line-height:16px;backdrop-filter:blur(8px)}
-.dsh-manimgx-gallery-card-meta{display:flex;flex-direction:column;gap:6px;min-width:0;padding:14px 14px 15px}
+.dsh-manimgx-gallery-card-meta{display:flex;flex-direction:column;gap:6px;min-width:0;padding:14px 14px 10px}
 .dsh-manimgx-gallery-card-title-row{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .dsh-manimgx-gallery-card-title{flex:1;min-width:0;margin:1px 0 0;overflow:hidden;color:var(--dsw-alias-label-primary);font-size:14px;font-weight:600;line-height:1.45;text-overflow:ellipsis;white-space:nowrap}
 .dsh-manimgx-gallery-card-desc{margin:0;overflow:hidden;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5;text-overflow:ellipsis;white-space:nowrap}
-.dsh-manimgx-gallery-tags{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.dsh-manimgx-gallery-tags{position:relative;z-index:2;display:flex;flex-wrap:wrap;gap:6px;min-width:0}
 .dsh-manimgx-gallery-tags.is-card{flex-wrap:nowrap;overflow:hidden}
-.dsh-manimgx-gallery-tag{display:inline-flex;flex:none;align-items:center;max-width:100%;overflow:hidden;padding:1px 7px;border-radius:999px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:17px;text-overflow:ellipsis;white-space:nowrap}
-.dsh-manimgx-gallery-delete{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:none;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:color .15s,background .15s}
-.dsh-manimgx-gallery-delete:hover{color:#c9372c;background:rgba(201,55,44,.10)}
+.dsh-manimgx-gallery-tag{display:inline-flex;flex:none;align-items:center;max-width:100%;overflow:hidden;padding:1px 7px;border:0;border-radius:999px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:17px;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;transition:color .15s,background .15s}
+.dsh-manimgx-gallery-tag:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1)}
+.dsh-manimgx-gallery-tag:focus-visible{outline:2px solid var(--dsw-alias-border-l2);outline-offset:1px}
 .dsh-manimgx-gallery-workspace{align-self:flex-start;max-width:100%;overflow:hidden;padding:2px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:17px;text-overflow:ellipsis;white-space:nowrap}
 .dsh-manimgx-gallery-card-sub{overflow:hidden;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:1.45;opacity:.88;text-overflow:ellipsis;white-space:nowrap}
+.dsh-manimgx-gallery-card-actions{position:relative;z-index:2;display:flex;align-items:center;gap:4px;padding:6px 10px 8px;border-top:1px solid var(--dsw-alias-border-l1)}
+.dsh-manimgx-gallery-card-action{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;flex:none;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);text-decoration:none;cursor:pointer;transition:color .15s,background .15s}
+.dsh-manimgx-gallery-card-action:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.dsh-manimgx-gallery-card-action:disabled{opacity:.5;cursor:default}
+.dsh-manimgx-gallery-card-action.is-danger:hover:not(:disabled){background:rgba(201,55,44,.10);color:#c9372c}
 .dsh-manimgx-gallery-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:300px;padding:64px 24px;border:1px dashed var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);text-align:center}
 .dsh-manimgx-gallery-state-icon{display:flex;align-items:center;justify-content:center;width:52px;height:52px;margin-bottom:2px;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary)}
 .dsh-manimgx-gallery-state-title{margin:0;color:var(--dsw-alias-label-primary);font-size:16px;font-weight:600;line-height:1.4}
@@ -1759,10 +2052,19 @@ class Eigen(m.Scene):
 .dsh-manimgx-gallery-confirm{width:min(430px,100%)}
 .dsh-manimgx-gallery-modal-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 18px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dsh-manimgx-gallery-modal-title{min-width:0;margin:0;overflow:hidden;font-size:15px;font-weight:600;line-height:1.45;text-overflow:ellipsis;white-space:nowrap}
+.dsh-manimgx-gallery-modal-head-actions{display:flex;align-items:center;gap:8px;flex:none}
 .dsh-manimgx-gallery-modal-body{display:flex;flex-direction:column;gap:12px;min-height:0;padding:16px 18px 18px;overflow:auto}
 .dsh-manimgx-gallery-video{display:block;width:100%;max-height:68vh;border-radius:10px;background:#000;outline:none}
 .dsh-manimgx-gallery-video-meta{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .dsh-manimgx-gallery-video-desc{margin:0;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.dsh-manimgx-gallery-detail{display:flex;flex-direction:column;gap:12px;min-width:0}
+.dsh-manimgx-gallery-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.dsh-manimgx-gallery-actions .dsh-manimgx-gallery-button{height:32px;padding:0 12px;font-size:12px;text-decoration:none}
+.dsh-manimgx-gallery-editform{display:flex;flex-direction:column;gap:6px;min-width:0}
+.dsh-manimgx-gallery-field{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.4}
+.dsh-manimgx-gallery-field-input{box-sizing:border-box;width:100%;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.5;outline:none;resize:vertical}
+.dsh-manimgx-gallery-field-input:focus{border-color:var(--dsw-alias-border-l2)}
+.dsh-manimgx-gallery-modal .dsh-manimgx-gallery-banner{margin-bottom:0}
 .dsh-manimgx-gallery-video-path{color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;overflow-wrap:anywhere;opacity:.82}
 .dsh-manimgx-gallery-video-source{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .dsh-manimgx-gallery-video-failed{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:240px;padding:24px;border-radius:10px;background:#05070d;color:rgba(255,255,255,.86);font-size:13px;text-align:center}
@@ -1788,7 +2090,7 @@ class Eigen(m.Scene):
   .dsh-manimgx-gallery-modal{max-height:calc(100vh - 24px)}
 }
 @media (prefers-reduced-motion:reduce){
-  .dsh-manimgx-gallery-card,.dsh-manimgx-gallery-play,.dsh-manimgx-gallery-iconbtn,.dsh-manimgx-gallery-button,.dsh-manimgx-gallery-delete{transition:none}
+  .dsh-manimgx-gallery-card,.dsh-manimgx-gallery-play,.dsh-manimgx-gallery-iconbtn,.dsh-manimgx-gallery-button{transition:none}
   .dsh-manimgx-gallery-card:hover{transform:none}
   .dsh-manimgx-gallery-spinner,.dsh-manimgx-gallery-iconbtn .is-spinning{animation-duration:2.4s}
 }

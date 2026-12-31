@@ -9,9 +9,10 @@
  */
 
 import { createReadStream, readFileSync, readdirSync } from 'node:fs'
-import { lstat, readFile, readdir, realpath, stat, unlink } from 'node:fs/promises'
+import { lstat, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
 
@@ -38,9 +39,13 @@ const GALLERY_META_FILE = 'video.json'
 const GALLERY_META_LIMIT = 64 * 1024
 const GALLERY_SOURCE_LIMIT = 512 * 1024
 const GALLERY_TAG_LIMIT = 32
+const GALLERY_TITLE_LIMIT = 200
+const GALLERY_DESCRIPTION_LIMIT = 2000
+const GALLERY_TAG_TEXT_LIMIT = 50
 const GALLERY_ROUTE = '/dsh-manimgx/gallery/video'
 const GALLERY_API_ROUTE = '/dsh-manimgx/gallery'
 const GALLERY_SOURCE_ROUTE = '/dsh-manimgx/gallery/source'
+const GALLERY_REVEAL_ROUTE = '/dsh-manimgx/gallery/reveal'
 const DEMO_VIDEO_ROUTE = '/dsh-manimgx/demo.mp4'
 const DEMO_VIDEO_FILE = join(PLUGIN_ROOT, 'docs', 'demo.mp4')
 const VIDEO_OUTPUT_PROMPT = [
@@ -101,6 +106,15 @@ export function apply(ctx) {
             handler: (req, res) => gallery.handleSource(req, res),
           }),
         `${PROVIDER}: gallery source route`,
+      )
+      child.effect(
+        () =>
+          child.webServer.register({
+            kind: 'exact',
+            path: GALLERY_REVEAL_ROUTE,
+            handler: (req, res) => gallery.handleReveal(req, res),
+          }),
+        `${PROVIDER}: gallery reveal route`,
       )
       child.effect(
         () =>
@@ -515,6 +529,73 @@ async function removeGalleryVideo(getRegistry, workspaceId, inputPath) {
   return { deleted: true }
 }
 
+function invalidInput(message) {
+  return Object.assign(new Error(message), { code: 'EINVAL' })
+}
+
+async function updateGalleryMetadata(getRegistry, workspaceId, inputPath, patch) {
+  const video = await resolveGalleryVideo(getRegistry, workspaceId, inputPath)
+  if (video === undefined) throw galleryNotFound()
+  if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) throw invalidInput('Invalid metadata')
+  const title = cleanMetadataText(patch.title)
+  if (title === '' || title.length > GALLERY_TITLE_LIMIT) throw invalidInput('Invalid title')
+  const description = cleanMetadataText(patch.description)
+  if (description.length > GALLERY_DESCRIPTION_LIMIT) throw invalidInput('Invalid description')
+  if (!Array.isArray(patch.tags)) throw invalidInput('Invalid tags')
+  const unique = new Set()
+  for (const raw of patch.tags) {
+    if (typeof raw !== 'string') throw invalidInput('Invalid tags')
+    const tag = raw.trim()
+    if (tag === '') continue
+    if (tag.length > GALLERY_TAG_TEXT_LIMIT) throw invalidInput('Invalid tags')
+    unique.add(tag.toLowerCase())
+  }
+  if (unique.size > GALLERY_TAG_LIMIT) throw invalidInput('Too many tags')
+  const tags = cleanMetadataTags(patch.tags)
+
+  const directory = dirname(video.fullPath)
+  const metadataPath = join(directory, GALLERY_META_FILE)
+  let data = {}
+  try {
+    const info = await lstat(metadataPath)
+    if (!info.isFile() || info.size > GALLERY_META_LIMIT) throw Object.assign(new Error('Metadata is not writable'), { code: 'EEXIST' })
+    const parsed = JSON.parse(await readFile(metadataPath, 'utf8'))
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
+  } catch (error) {
+    if (error?.code === 'EEXIST') throw error
+    // Missing or malformed metadata is replaced with a fresh object.
+  }
+  const next = { ...data, version: data.version ?? 1, title, description, tags }
+  const tempPath = join(
+    directory,
+    `.${GALLERY_META_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`,
+  )
+  await writeFile(tempPath, `${JSON.stringify(next, null, 2)}\n`, { flag: 'wx', mode: 0o644 })
+  try {
+    await rename(tempPath, metadataPath)
+  } catch (error) {
+    await unlink(tempPath).catch(() => {})
+    throw error
+  }
+  return { title, description, tags }
+}
+
+async function revealGalleryVideo(getRegistry, workspaceId, inputPath) {
+  const video = await resolveGalleryVideo(getRegistry, workspaceId, inputPath)
+  if (video === undefined) throw galleryNotFound()
+  const target = video.deletePath
+  const { command, args } =
+    process.platform === 'darwin'
+      ? { command: 'open', args: ['-R', target] }
+      : process.platform === 'win32'
+        ? { command: 'explorer', args: ['/select,', target] }
+        : { command: 'xdg-open', args: [dirname(target)] }
+  await new Promise((resolvePromise, rejectPromise) => {
+    execFile(command, args, (error) => (error ? rejectPromise(error) : resolvePromise()))
+  })
+  return { revealed: true }
+}
+
 export function parseGalleryRange(header, size) {
   if (typeof header !== 'string' || !header.startsWith('bytes=')) return 'invalid'
   const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
@@ -566,6 +647,10 @@ async function serveGalleryVideo(req, res, getRegistry) {
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+  }
+  if (url.searchParams.get('download') === '1') {
+    const name = basename(video.path).replace(/[^\x20-\x7e]|["\\]/g, '_') || 'video.mp4'
+    headers['Content-Disposition'] = `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(basename(video.path))}`
   }
   const range = req.headers.range === undefined ? null : parseGalleryRange(req.headers.range, video.size)
   if (range === 'invalid') {
@@ -630,6 +715,79 @@ async function serveGallerySource(req, res, getRegistry) {
   res.end(JSON.stringify(source))
 }
 
+async function serveGalleryReveal(req, res, getRegistry) {
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  }
+  if (req.method !== 'POST') {
+    res.writeHead(405, { ...headers, Allow: 'POST' })
+    res.end(JSON.stringify({ error: 'Method Not Allowed' }))
+    return
+  }
+  let url
+  try {
+    url = new URL(req.url ?? '', 'http://localhost')
+  } catch {
+    res.writeHead(400, headers)
+    res.end(JSON.stringify({ error: 'Bad Request' }))
+    return
+  }
+  const workspaceId = url.searchParams.get('workspaceId') ?? ''
+  const path = url.searchParams.get('path') ?? ''
+  if (cleanGalleryPath(path) === undefined) {
+    res.writeHead(400, headers)
+    res.end(JSON.stringify({ error: 'Invalid video path' }))
+    return
+  }
+  try {
+    const result = await revealGalleryVideo(getRegistry, workspaceId, path)
+    res.writeHead(200, headers)
+    res.end(JSON.stringify(result))
+  } catch (error) {
+    const code = error?.code
+    const status = code === 'ENOENT' ? 404 : code === 'EACCES' || code === 'EPERM' ? 403 : 500
+    res.writeHead(status, headers)
+    res.end(JSON.stringify({ error: code === 'ENOENT' ? 'Video not found' : 'Unable to reveal video' }))
+  }
+}
+
+function readJsonBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    if (typeof req.on !== 'function') {
+      reject(invalidInput('Missing request body'))
+      return
+    }
+    let size = 0
+    const chunks = []
+    let settled = false
+    const fail = (error) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        fail(Object.assign(new Error('Payload too large'), { code: 'E2BIG' }))
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (settled) return
+      settled = true
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch {
+        reject(invalidInput('Invalid JSON'))
+      }
+    })
+    req.on('error', fail)
+  })
+}
+
 async function handleGalleryApi(req, res, getRegistry) {
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
@@ -680,7 +838,60 @@ async function handleGalleryApi(req, res, getRegistry) {
     return
   }
 
-  res.writeHead(405, { ...headers, Allow: 'GET, DELETE' })
+  if (req.method === 'PUT') {
+    let url
+    try {
+      url = new URL(req.url ?? '', 'http://localhost')
+    } catch {
+      res.writeHead(400, headers)
+      res.end(JSON.stringify({ error: 'Bad Request' }))
+      return
+    }
+    const workspaceId = url.searchParams.get('workspaceId') ?? ''
+    const path = url.searchParams.get('path') ?? ''
+    if (cleanGalleryPath(path) === undefined) {
+      res.writeHead(400, headers)
+      res.end(JSON.stringify({ error: 'Invalid video path' }))
+      return
+    }
+    try {
+      const patch = await readJsonBody(req, GALLERY_META_LIMIT)
+      const result = await updateGalleryMetadata(getRegistry, workspaceId, path, patch)
+      res.writeHead(200, headers)
+      res.end(JSON.stringify(result))
+    } catch (error) {
+      const code = error?.code
+      const status =
+        code === 'EINVAL'
+          ? 400
+          : code === 'ENOENT'
+            ? 404
+            : code === 'EEXIST'
+              ? 409
+              : code === 'E2BIG'
+                ? 413
+                : code === 'EACCES' || code === 'EPERM'
+                  ? 403
+                  : 500
+      const message =
+        code === 'EINVAL'
+          ? error.message
+          : code === 'ENOENT'
+            ? 'Video not found'
+            : code === 'EEXIST'
+              ? 'Metadata is not writable'
+              : code === 'E2BIG'
+                ? 'Metadata is too large'
+                : code === 'EACCES' || code === 'EPERM'
+                  ? 'Permission denied'
+                  : 'Unable to update metadata'
+      res.writeHead(status, headers)
+      res.end(JSON.stringify({ error: message }))
+    }
+    return
+  }
+
+  res.writeHead(405, { ...headers, Allow: 'GET, DELETE, PUT' })
   res.end(JSON.stringify({ error: 'Method Not Allowed' }))
 }
 
@@ -694,6 +905,8 @@ export function createGallery(getRegistry) {
     list: () => listGalleryVideos(registryOf),
     resolve: (workspaceId, path) => resolveGalleryVideo(registryOf, workspaceId, path),
     remove: (workspaceId, path) => removeGalleryVideo(registryOf, workspaceId, path),
+    update: (workspaceId, path, patch) => updateGalleryMetadata(registryOf, workspaceId, path, patch),
+    reveal: (workspaceId, path) => revealGalleryVideo(registryOf, workspaceId, path),
     async handle(req, res) {
       try {
         await serveGalleryVideo(req, res, registryOf)
@@ -721,6 +934,18 @@ export function createGallery(getRegistry) {
     async handleApi(req, res) {
       try {
         await handleGalleryApi(req, res, registryOf)
+      } catch {
+        if (res.headersSent) {
+          res.destroy?.()
+          return
+        }
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ error: 'Internal Server Error' }))
+      }
+    },
+    async handleReveal(req, res) {
+      try {
+        await serveGalleryReveal(req, res, registryOf)
       } catch {
         if (res.headersSent) {
           res.destroy?.()
