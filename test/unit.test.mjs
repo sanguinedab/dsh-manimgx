@@ -323,9 +323,12 @@ test('video fence renders the player and switches between video and code', async
 
   assert.equal(tree.type, 'div');
   assert.equal(video.props.preload, 'auto');
-  const previewVideo = { duration: 20, currentTime: 0 };
+  const previewVideo = { duration: 20, currentTime: 0, src: 'blob:test-video' };
   video.props.onLoadedData({ currentTarget: previewVideo });
   assert.equal(previewVideo.currentTime, 9);
+  previewVideo.currentTime = 12;
+  video.props.onCanPlay({ currentTarget: previewVideo });
+  assert.equal(previewVideo.currentTime, 12);
   assert.equal(tabs.props['aria-label'], '显示方式');
   assert.deepEqual(tabs.children.map((tab) => tab.children[0]), ['视频', '代码']);
   assert.equal(tabs.children[0].props['aria-pressed'], true);

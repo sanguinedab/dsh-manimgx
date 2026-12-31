@@ -1124,8 +1124,16 @@ class Eigen(m.Scene):
       return `${GALLERY_VIDEO_ROUTE}?workspaceId=${encodeURIComponent(item.workspaceId)}&path=${encodeURIComponent(item.path)}`
     }
 
+    const previewSeekedVideos = new WeakMap()
+
     function seekPreviewFrame(video) {
-      if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = video.duration * 0.45
+      if (!Number.isFinite(video.duration) || video.duration <= 0) return
+      const key = typeof video.src === 'string' && video.src !== '' ? video.src : null
+      if (key !== null) {
+        if (previewSeekedVideos.get(video) === key) return
+        previewSeekedVideos.set(video, key)
+      }
+      video.currentTime = video.duration * 0.45
     }
 
     function gallerySourceUrl(item) {
