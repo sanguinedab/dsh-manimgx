@@ -1186,6 +1186,16 @@ class Eigen(m.Scene):
       const [saveError, setSaveError] = React.useState('')
       const closeRef = React.useRef(null)
       const videoRef = React.useRef(null)
+      const startedRef = React.useRef(false)
+
+      function startFromPreview(event) {
+        if (startedRef.current) return
+        startedRef.current = true
+        const video = event.currentTarget
+        if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = video.duration * 0.45
+        const playback = video.play?.()
+        if (playback && typeof playback.catch === 'function') playback.catch(() => {})
+      }
 
       function showCode() {
         videoRef.current?.pause?.()
@@ -1286,11 +1296,12 @@ class Eigen(m.Scene):
             ref: videoRef,
             className: 'dsh-manimgx-gallery-video',
             controls: true,
-            autoPlay: true,
+            autoPlay: false,
             playsInline: true,
-            preload: 'metadata',
+            preload: 'auto',
             src: galleryVideoUrl(item),
             'aria-label': item.title,
+            onLoadedData: startFromPreview,
             onError: () => setFailed(true),
           })
       videoPane = React.createElement(

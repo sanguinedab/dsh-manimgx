@@ -1443,6 +1443,25 @@ test('gallery shows video previews, filters by tag, and edits metadata from the 
   let modalTree = player.type(player.props);
   app.effects.splice(0);
 
+  const modalVideo = findNode(modalTree, (node) => node.type === 'video');
+  assert.ok(modalVideo);
+  assert.equal(modalVideo.props.autoPlay, false);
+  assert.equal(modalVideo.props.preload, 'auto');
+  let playCalls = 0;
+  const modalFakeVideo = {
+    duration: 20,
+    currentTime: 0,
+    play() {
+      playCalls += 1;
+      return Promise.resolve();
+    },
+  };
+  modalVideo.props.onLoadedData({ currentTarget: modalFakeVideo });
+  assert.equal(modalFakeVideo.currentTime, 9);
+  assert.equal(playCalls, 1);
+  modalVideo.props.onLoadedData({ currentTarget: modalFakeVideo });
+  assert.equal(playCalls, 1);
+
   const editButton = findNode(
     modalTree,
     (node) => node.type === 'button' && node.props?.['aria-label'] === 'Edit info',
