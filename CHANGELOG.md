@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - 2027-01-01
+
+### Added
+
+- Gallery cards now show a muted preview frame taken from the middle of the
+  video; clicking anywhere on a card opens the player, and clicking a tag
+  filters the gallery by it.
+- The gallery player header has an edit action for the title, description and
+  tags, written back to `video.json`.
+- Each gallery card has its own action row: download, reveal in the file
+  manager (Finder / Explorer / containing folder), and delete with
+  confirmation.
+- Settings and plugin overview pages redesigned, with updated English and
+  Chinese docs and a rendered demo video.
+
+### Changed
+
+- Added `@deepseek-ai/schemastery` as a dependency; CI and publish workflows
+  install plugin dependencies before running tests.
+
+### Fixed
+
+- Inline video previews seek only once per source and restart from zero;
+  gallery playback starts from the preview frame and card play clicks are no
+  longer blocked.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
