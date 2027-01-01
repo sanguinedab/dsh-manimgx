@@ -236,9 +236,38 @@ test('video fence renders the player and switches between video and code', async
   const source = await read('client.js');
   const definitions = [];
   let copiedText = null;
+  let posterVideo = null;
+  let posterDrawCalls = 0;
   const sandbox = {
     window: { __ModuleLoader__: { load: (definition) => definitions.push(definition) } },
-    document: { documentElement: { lang: 'zh-CN' } },
+    document: {
+      documentElement: { lang: 'zh-CN' },
+      createElement: (tag) => {
+        if (tag === 'video') {
+          posterVideo = {
+            duration: 20,
+            videoWidth: 640,
+            videoHeight: 360,
+            currentTime: 0,
+            muted: false,
+            playsInline: false,
+            preload: '',
+            load() {},
+            removeAttribute() {},
+          };
+          return posterVideo
+        }
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => ({ drawImage: () => { posterDrawCalls++ } }),
+            toDataURL: () => 'data:image/jpeg;base64,preview',
+          }
+        }
+        return null
+      },
+    },
     navigator: {
       language: 'zh-CN',
       clipboard: {
@@ -322,17 +351,22 @@ test('video fence renders the player and switches between video and code', async
   const video = videoPane.children[0].children[0];
 
   assert.equal(tree.type, 'div');
-  assert.equal(video.props.preload, 'auto');
-  const previewVideo = { duration: 20, currentTime: 0, src: 'blob:test-video' };
-  video.props.onLoadedData({ currentTarget: previewVideo });
-  assert.equal(previewVideo.currentTime, 9);
-  video.props.onPlay({ currentTarget: previewVideo });
-  assert.equal(previewVideo.currentTime, 0);
-  previewVideo.currentTime = 4;
-  video.props.onPlay({ currentTarget: previewVideo });
-  assert.equal(previewVideo.currentTime, 4);
-  video.props.onCanPlay({ currentTarget: previewVideo });
-  assert.equal(previewVideo.currentTime, 4);
+  assert.equal(video.props.preload, 'metadata');
+  assert.equal(video.props.autoPlay, false);
+  assert.equal(video.props.poster, undefined);
+  assert.equal(video.props.onLoadedData, undefined);
+  assert.equal(video.props.onPlay, undefined);
+  effects[4]();
+  assert.ok(posterVideo);
+  posterVideo.onloadeddata();
+  assert.equal(posterVideo.currentTime, 9);
+  posterVideo.onseeked();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  hookIndex = 0;
+  const posterTree = VideoFence(props);
+  const posterVideoElement = posterTree.children[1].children[0].children[0];
+  assert.equal(posterVideoElement.props.poster, 'data:image/jpeg;base64,preview');
+  assert.equal(posterDrawCalls, 1);
   assert.equal(tabs.props['aria-label'], '显示方式');
   assert.deepEqual(tabs.children.map((tab) => tab.children[0]), ['视频', '代码']);
   assert.equal(tabs.children[0].props['aria-pressed'], true);

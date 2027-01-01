@@ -799,6 +799,7 @@ class Eigen(m.Scene):
       const [codeState, setCodeState] = React.useState({ kind: 'idle' })
       const [view, setView] = React.useState(initialSettings.defaultView)
       const [settings, setSettings] = React.useState(initialSettings)
+      const [poster, setPoster] = React.useState(null)
       const videoRef = React.useRef(null)
       const chosenViewRef = React.useRef(false)
       const loadRef = React.useRef(load)
@@ -829,6 +830,7 @@ class Eigen(m.Scene):
         const controller = new AbortController()
         setState({ kind: 'loading' })
         setCodeState({ kind: 'loading' })
+        setPoster(null)
 
         Promise.resolve()
           .then(() => loadRef.current(src, controller.signal))
@@ -873,6 +875,18 @@ class Eigen(m.Scene):
         }
       }, [streaming, src])
 
+      const readyUrl = state.kind === 'ready' ? state.url : null
+      React.useEffect(() => {
+        if (readyUrl === null || settings.autoplay) return undefined
+        let cancelled = false
+        capturePreviewPoster(readyUrl).then((captured) => {
+          if (!cancelled && captured !== null) setPoster(captured)
+        })
+        return () => {
+          cancelled = true
+        }
+      }, [readyUrl, settings.autoplay])
+
       React.useEffect(
         () =>
           subscribeLiveSettings(() => {
@@ -891,24 +905,20 @@ class Eigen(m.Scene):
       let viewer
       if (state.kind === 'ready') {
         const caption = state.caption || basename(src)
-        const seekPreview = settings.autoplay ? undefined : (event) => seekPreviewFrame(event.currentTarget)
-        const playFromStart = settings.autoplay ? undefined : (event) => startPlaybackFromZero(event.currentTarget)
         viewer = React.createElement(
           'figure',
           { style: figureStyle },
           React.createElement('video', {
             controls: true,
             playsInline: true,
-            preload: settings.autoplay ? 'metadata' : 'auto',
+            preload: 'metadata',
             autoPlay: settings.autoplay,
             muted: settings.autoplay,
             loop: settings.loop,
             ref: videoRef,
             src: state.url,
+            poster: settings.autoplay ? undefined : poster ?? undefined,
             'aria-label': caption,
-            onLoadedData: seekPreview,
-            onCanPlay: seekPreview,
-            onPlay: playFromStart,
             style: videoStyle,
           }),
           settings.showCaption ? React.createElement('figcaption', { style: captionStyle }, caption) : null,
@@ -1127,7 +1137,6 @@ class Eigen(m.Scene):
     }
 
     const previewSeekedVideos = new WeakMap()
-    const previewNeedsReset = new WeakSet()
 
     function seekPreviewFrame(video) {
       if (!Number.isFinite(video.duration) || video.duration <= 0) return
@@ -1137,15 +1146,60 @@ class Eigen(m.Scene):
         previewSeekedVideos.set(video, key)
       }
       video.currentTime = video.duration * 0.45
-      previewNeedsReset.add(video)
     }
 
-    function startPlaybackFromZero(video) {
-      if (!previewNeedsReset.has(video)) return
-      previewNeedsReset.delete(video)
-      if (Number.isFinite(video.duration) && video.duration > 0 && Math.abs(video.currentTime - video.duration * 0.45) < 0.5) {
-        video.currentTime = 0
-      }
+    function capturePreviewPoster(url) {
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') return Promise.resolve(null)
+      return new Promise((resolve) => {
+        const video = document.createElement('video')
+        if (video === null) {
+          resolve(null)
+          return
+        }
+        video.muted = true
+        video.playsInline = true
+        video.preload = 'auto'
+        let settled = false
+        const finish = (poster) => {
+          if (settled) return
+          settled = true
+          video.onerror = null
+          video.onloadeddata = null
+          video.onseeked = null
+          try {
+            video.removeAttribute('src')
+            video.load?.()
+          } catch {}
+          resolve(poster)
+        }
+        video.onerror = () => finish(null)
+        video.onloadeddata = () => {
+          if (settled) return
+          if (!Number.isFinite(video.duration) || video.duration <= 0) {
+            finish(null)
+            return
+          }
+          video.onseeked = () => {
+            if (settled) return
+            try {
+              if (!video.videoWidth || !video.videoHeight) return finish(null)
+              const canvas = document.createElement('canvas')
+              if (canvas === null) return finish(null)
+              canvas.width = video.videoWidth
+              canvas.height = video.videoHeight
+              const context = canvas.getContext('2d')
+              if (context === null) return finish(null)
+              context.drawImage(video, 0, 0, canvas.width, canvas.height)
+              finish(canvas.toDataURL('image/jpeg', 0.85))
+            } catch {
+              finish(null)
+            }
+          }
+          video.currentTime = video.duration * 0.45
+        }
+        video.src = url
+        video.load?.()
+      })
     }
 
     function gallerySourceUrl(item) {
